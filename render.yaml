@@ -1,0 +1,22 @@
+# Render Blueprint: New > Blueprint > pick this repo. Set the secret env vars in the dashboard.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.6
+      - key: PUBLIC_BASE_URL
+        sync: false   # e.g. https://twiggy-genie.onrender.com
+      - key: DATABASE_URL
+        sync: false   # Neon Postgres URL (free tier); without it data resets on every restart
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: auto
