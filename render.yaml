@@ -4,6 +4,7 @@ services:
     name: twiggy-genie
     runtime: python
     plan: free
+    region: singapore   # keep it the same as the Neon region: every request makes several database calls
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
     healthCheckPath: /health

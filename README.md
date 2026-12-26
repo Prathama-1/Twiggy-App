@@ -190,7 +190,7 @@ GitHub Actions ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs
 Free stack: **Render** (web service) + **Neon** (Postgres) + **UptimeRobot** (keeps the free instance awake). Nothing to download locally.
 
 1. Push this repo to GitHub (public).
-2. **Neon** (neon.tech): create a project and copy the connection string (`postgresql://...?sslmode=require`). Its default pooled address (`-pooler` in the name) is fine. Copy only the address, not a `psql` command around it.
+2. **Neon** (neon.tech): create a project in **AWS Asia Pacific 1 (Singapore)**, the same region as `render.yaml` sets for the app, and copy the connection string (`postgresql://...?sslmode=require`). Its default pooled address (`-pooler` in the name) is fine. Copy only the address, not a `psql` command around it.
 3. **Render** (render.com): *New → Blueprint*, pick the repo (`render.yaml` is included). Set these environment variables:
    * `DATABASE_URL` = the Neon string. Without it, SQLite is used and the data resets on every restart.
    * `ANTHROPIC_API_KEY` or `LLM_API_KEY` (and `LLM_MODEL` / `LLM_BASE_URL` if not Gemini).
