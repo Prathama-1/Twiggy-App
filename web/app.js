@@ -109,7 +109,8 @@ async function enterApp() {
   state.me = await api("/api/me");
   renderProfileChip();
   renderSuggestions();
-  await Promise.all([refreshCart(), refreshOrders(), loadHistory()]);
+  await loadHistory();  // first: refreshOrders() then brings the order cards in the history up to date
+  await Promise.all([refreshCart(), refreshOrders()]);
 }
 
 function renderProfileChip() {
@@ -149,6 +150,7 @@ async function loadHistory() {
       const view = addBot();
       (m.trace || []).forEach((t) => traceRow(view, t, true));
       setBotText(view, m.text);
+      $(".bubble", view.wrap).classList.remove("typing");
       if (m.preview) previewCard(view, m.preview, false);
       if (m.order) orderCard(view, m.order);
     }
@@ -282,7 +284,6 @@ async function send(text) {
       else if (event === "cart") renderCart(data);
       else if (event === "preview") previewCard(view, data);
       else if (event === "order") { orderCard(view, data); onOrder(data); }
-      else if (event === "error" && data.message === "rate_limited") setBotText(view, view.text + "\n\n(The language model is rate-limited right now. Please try again in a minute.)");
       else if (event === "done") {
         $(".meta", view.wrap).textContent = `${data.tool_calls} tool call${data.tool_calls === 1 ? "" : "s"} · ${(data.latency_ms / 1000).toFixed(1)} s`;
         if (state.voiceOut) speak(view.text);
@@ -329,6 +330,10 @@ async function refreshOrders() {
       <span class="muted small">${esc(o.items.map((i) => `${i.quantity}× ${i.name}`).join(", "))}</span></span>
       <span><span class="status ${esc(o.status)}">${esc(o.status.replaceAll("_", " "))}</span><br><span class="small">${rupees(o.total)}</span></span></div>`).join("")
     : '<p class="muted small">No orders yet.</p>';
+  // Order cards in the chat are snapshots from when the order was placed: show the current status instead.
+  for (const o of orders) {
+    document.querySelectorAll(`.cards [data-order="${CSS.escape(o.order_id)}"]`).forEach((c) => paintOrder(c, o));
+  }
   const active = orders.find((o) => !["DELIVERED", "CANCELLED"].includes(o.status));
   if (active) onOrder(active);
 }

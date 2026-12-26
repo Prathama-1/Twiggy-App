@@ -129,6 +129,43 @@ def test_anything_but_a_clear_yes_withdraws_the_preview(http, make_user, model, 
     assert orders(http, token) == []
 
 
+def test_a_request_for_yes_always_has_a_preview_behind_it(http, make_user, model, chat):
+    # Found with a real model: a refused edit withdrew the preview, Genie still said "Reply yes", and the yes did nothing.
+    token = make_user("veg", [], "Bengaluru", 1000)
+    model([
+        [("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], "Reply **yes** to place the order.",
+        [("update_cart_item", {"dish_id": "D0001", "quantity": 2})],
+        "Two would be above your limit, so I kept one. Reply **yes** to place the order.",
+    ])
+    r1 = chat(token, "mysore masala dosa from R001 under 400")
+    r2 = chat(token, "make it two", r1.session_id)
+    assert [g["code"] for g in r2.of("guardrail")] == ["BUDGET_LIMIT_EXCEEDED"]
+    assert r2.of("preview")[0]["cart"]["total"] == 343 and orders(http, token) == []
+    r3 = chat(token, "yes", r1.session_id)
+    assert r3.of("order")[0]["total"] == 343 and r3.done["llm_calls"] == 0
+
+
+def test_the_same_cart_is_previewed_once_per_turn(http, make_user, model, chat):
+    token = make_user("veg", [], "Bengaluru", 1000)
+    model([[("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], [("preview_order", {})],
+           [("update_cart_item", {"dish_id": "D0001", "quantity": 2})], [("preview_order", {})], "Reply yes to order."])
+    r1 = chat(token, "two mysore masala dosas from R001")
+    assert [p["cart"]["total"] for p in r1.of("preview")] == [343, 686]  # the repeat is skipped, the changed cart is not
+    assert chat(token, "yes", r1.session_id).of("order")[0]["total"] == 686
+
+
+def test_a_provider_rate_limit_is_reported_as_one(make_user, model, chat):
+    class RateLimitError(Exception):
+        """Same class name as the OpenAI and Anthropic SDKs' 429 error."""
+
+    async def limited(*_args):
+        raise RateLimitError("429")
+
+    model([]).step = limited
+    r = chat(make_user(), "chicken biryani", allow_error=True)
+    assert r.of("error") == [{"message": "rate_limited"}] and "about a minute" in r.text
+
+
 def test_high_value_needs_two_yeses(http, make_user, model, chat):
     token = make_user("nonveg", [], "Bengaluru", 5000)
     model([[("add_to_cart", {"dish_id": "D0001", "quantity": 6})], [("preview_order", {})], "Rs 2,058 total. Reply yes."])
@@ -226,3 +263,12 @@ def test_request_limits_end_with_the_order_but_allergies_stay(http, make_user, m
     assert all("max_cart_total" not in a and a["avoid_allergens"] == ["peanut"] for a in calls)
     assert [g["code"] for g in r3.of("guardrail")] == ["ALLERGEN_VIOLATION"]
     assert http.get("/api/cart", headers=auth(token)).json()["total"] == 686
+
+
+def test_genie_reaches_its_mcp_server_whatever_the_port_setting_says(make_user, model, chat, monkeypatch):
+    # e.g. `uvicorn app.main:app --port 9000` with PORT still 8000 in .env
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "port", 1)
+    fake = model([[("search_restaurants", {})], "Here are some places."])
+    chat(make_user(), "show me some south indian places")  # chat() fails on any error event
+    assert fake.tool_results and not fake.tool_results[0][2]

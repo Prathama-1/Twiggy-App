@@ -40,7 +40,7 @@ flowchart LR
 ```
 
 * **One process, one deploy.** REST, MCP and the static UI share one FastAPI app. The MCP Starlette app is mounted at `/` *last*, so it serves only `/mcp` and its OAuth protected-resource metadata. Its session manager runs inside the FastAPI lifespan, because mounted apps don't get lifespan events.
-* **Genie uses MCP over loopback** (`http://127.0.0.1:$PORT/mcp`) with the signed-in user's token. This costs one local HTTP round trip per tool call (the trace shows each call's ms). In exchange, the MCP server is exercised by every chat message, and nothing in Genie can bypass the per-user auth or the guardrails.
+* **Genie uses MCP over loopback** (`http://127.0.0.1:<port>/mcp`, on whatever port the server is listening) with the signed-in user's token. This costs one local HTTP round trip per tool call (the trace shows each call's ms). In exchange, the MCP server is exercised by every chat message, and nothing in Genie can bypass the per-user auth or the guardrails.
 * **Stateless MCP with JSON responses.** No server-side MCP sessions, so restarts and Render spin-downs don't break clients, and plain `curl` works.
 
 ## Data model
@@ -273,7 +273,8 @@ The simulator is lazy and has no background worker. Each order has a schedule re
 3. Otherwise drop any pending preview, then fetch the profile and cart over MCP.
 4. If code-level ask-vs-act fires, ask one question. Done.
 5. Otherwise run the LLM tool loop, at most 10 steps. The model gets a `<genie_context>` block (profile, cart, constraints) and every MCP tool except `place_order`. Each tool call has the constraints injected. Calls to `place_order` or unknown tools are answered with `NOT_ALLOWED`. Calls whose arguments weren't valid JSON are answered with `INVALID_ARGUMENTS` and never run with defaults. Preview results reach the model with the id hidden and with `code_checks` (for example "ETA 42 min is above the 30 min the user asked for: say so").
-6. Stream everything to the browser over SSE: `text`, `tool_call`, `tool_result`, `guardrail`, `cart`, `preview`, `order`, `done` (latency, tool calls, tokens).
+6. If the model's reply asks for a "yes" but no preview is pending (for example after a refused edit), code previews the cart, so a "yes" always confirms something the user has just been shown.
+7. Stream everything to the browser over SSE: `text`, `tool_call`, `tool_result`, `guardrail`, `cart`, `preview`, `order`, `done` (latency, tool calls, tokens).
 
 Transcripts are stored in each provider's native format (Claude thinking blocks included), so multi-turn edits keep full context. Sessions belong to their user. If the provider changes, a fresh transcript starts. If a turn fails midway (provider error, timeout), its partial messages are dropped before saving. That keeps a tool call without its result out of the history, which would make the LLM APIs reject every later message. Cart and orders live in the database and are re-read each turn.
 
@@ -294,4 +295,5 @@ Transcripts are stored in each provider's native format (Claude thinking blocks 
 | DNS-rebinding protection off on `/mcp` | It's a public server behind a host-routed proxy, so all access is by bearer token | Must stay token-only, with no ambient credentials (CORS never allows credentials) |
 | SQLite locally, Postgres in production | Zero-setup development and a persistent free database for the live link | Two dialects. Lengths and timestamps are kept portable |
 | Deterministic ask-vs-act and yes-detection | Predictable, cheap, testable, and the eval-critical cases are exact | English/Hinglish heuristics. Anything unclear falls through to the LLM, never to an order |
+| Rule-based relevance scoring in the eval (match score, rating gap) | Free, reproducible, and independent of the model under test. Each score is explained criterion by criterion | Matches words, not meaning: a biryani doesn't count as "rice", and "light" isn't checked. An LLM judge would catch more, but it would cost money and vary between runs |
 | Sentence-level injection filter | Removes instruction-like text before any client, ours or third-party, sees it | May over-remove an honest sentence that mentions "the delivery address". That's acceptable for marketing copy |

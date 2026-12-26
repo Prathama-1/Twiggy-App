@@ -22,7 +22,7 @@ OnText = Callable[[str], Awaitable[None]]
 # USD per 1M tokens (input, output), for the eval report's cost column only.
 PRICES: dict[str, tuple[float, float]] = {
     "claude-opus-5-5": (4.00, 20.00), "claude-sonnet-5-5": (2.00, 10.00), "claude-haiku-5-5": (0.10, 0.50),
-    "claude-haiku-4-5": (1.00, 5.00), "gemini-2.5-flash": (0.30, 2.50), "gemini-2.5-flash-lite": (0.10, 0.40),
+    "claude-haiku-4-5": (1.00, 5.00), "gemini-3.5-flash-lite": (0.30, 2.50), "gemini-2.5-flash-lite": (0.10, 0.40),
     "openai/gpt-oss-120b": (0.15, 0.60), "llama-3.3-70b-versatile": (0.59, 0.79),
 }
 

@@ -165,6 +165,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-w
   .side { overflow: visible; }
   .chat { min-height: 70vh; }
   .top-actions .btn { padding: 6px 9px; font-size: 13px; }
-  .profile-chip { display: none; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 10px; }
+  .profile-chip { order: 3; flex-basis: 100%; max-width: 100%; }
   .msg { max-width: 94%; }
 }

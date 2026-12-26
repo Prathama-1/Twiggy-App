@@ -22,3 +22,7 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
+
+# local notes for AI agents
+CLAUDE.md
+ERRORS.md

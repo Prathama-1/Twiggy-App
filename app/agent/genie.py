@@ -158,6 +158,10 @@ def context_block(profile: dict, cart: dict, constraints: dict) -> str:
     return "\n".join(lines)
 
 
+# "Reply **yes** to place the order", "say yes", "yes reply karein": Genie is asking for the final go-ahead.
+_ASKS_FOR_YES = re.compile(r"\b(?:reply|say|type|respond|answer)\b[^.\n]{0,15}\byes\b"
+                           r"|\byes\b\W{0,4}(?:to (?:place|confirm|order)|reply|bol|likh|kar)", re.I)
+
 _lexicon: set[str] | None = None
 
 
@@ -317,6 +321,7 @@ class Turn:
             self.stats.input_tokens += step.input_tokens
             self.stats.output_tokens += step.output_tokens
             if not step.tool_calls:
+                await self._back_yes_with_preview()
                 return
             need_break = True
             results: list[tuple[ToolCall, str, bool]] = []
@@ -334,6 +339,12 @@ class Turn:
                                       "message": "The tool arguments were not valid JSON. Call the tool again with valid arguments."}}
                     results.append((call, json.dumps(data), True))
                     continue
+                if call.name == "preview_order" and self.preview and self.state.get("pending"):
+                    # Already previewed in this turn and the cart hasn't changed since: don't show it twice.
+                    data = {"note": "This cart is already previewed and shown to the user. Present it and ask for yes.",
+                            "cart": self.preview["cart"]}
+                    results.append((call, json.dumps(data, ensure_ascii=False), False))
+                    continue
                 data, is_error = await self.tool(call.name, enforce_constraints(call.name, call.arguments,
                                                  self.state["constraints"]), call_id=call.id)
                 if call.name == "preview_order" and not is_error:
@@ -345,6 +356,15 @@ class Turn:
         text = "\n\n(I hit my step limit for this message. Tell me how you'd like to continue.)"
         await self.say(text)
         self.adapter.add_assistant_text(self.transcript, text.strip())
+
+    async def _back_yes_with_preview(self) -> None:
+        """If the model asked for a "yes" with no preview pending (e.g. after a refused edit, which withdrew the
+        earlier one), preview the cart now. Otherwise the user's "yes" would have nothing to confirm."""
+        if self.state.get("pending") or not _ASKS_FOR_YES.search("".join(self.reply)):
+            return
+        cart, is_error = await self.mcp.call("view_cart", {})
+        if not is_error and cart.get("items"):
+            await self.tool("preview_order", self._constraint_args("preview_order"), by="genie-code", call_id="code-preview")
 
     def _preview_checks(self, preview: dict) -> list[str]:
         """Facts code verified about the previewed cart, so the model reports them honestly."""
@@ -360,7 +380,14 @@ class Turn:
         return notes
 
 
-async def run_turn(*, user_id: str, token: str, session_id: str | None, message: str, emit: Emit) -> None:
+def root_cause(exc: BaseException) -> BaseException:
+    """The MCP client's task group wraps errors raised inside it (e.g. the LLM's 429) in ExceptionGroups."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return exc
+
+
+async def run_turn(*, user_id: str, token: str, session_id: str | None, message: str, emit: Emit, mcp_url: str) -> None:
     settings = get_settings()
     adapter = make_adapter(settings)
     provider_key = (f"{adapter.provider}:{adapter.model}" if adapter else "none")[:120]
@@ -380,7 +407,7 @@ async def run_turn(*, user_id: str, token: str, session_id: str | None, message:
     turn: Turn | None = None
     turn_start = len(transcript)
     try:
-        async with McpToolbox(settings.internal_mcp_url, token) as mcp:
+        async with McpToolbox(mcp_url, token) as mcp:
             turn = Turn(adapter, mcp, transcript, state, emit)
             await turn.run(message)
     except Exception as exc:  # keep the chat usable; details stay in the server log
@@ -388,13 +415,15 @@ async def run_turn(*, user_id: str, token: str, session_id: str | None, message:
         # Drop this turn's partial transcript (e.g. a tool call without its result), which the LLM APIs
         # would reject on every later message. The cart/order state lives in the DB and is re-read anyway.
         del transcript[turn_start:]
-        text = "Sorry, something went wrong on my side. Please try again."
+        name = type(root_cause(exc)).__name__
+        rate_limited = "RateLimit" in name
+        text = ("I'm getting too many requests right now. Please try again in about a minute." if rate_limited
+                else "Sorry, something went wrong on my side. Please try again.")
         if turn:
             await turn.say(text)
         else:
             await emit("text", {"delta": text})
-        name = type(exc).__name__
-        await emit("error", {"message": "rate_limited" if "RateLimit" in name else name})
+        await emit("error", {"message": "rate_limited" if rate_limited else name})
 
     reply = "".join(turn.reply) if turn else ""
     display.append({"role": "user", "text": message})

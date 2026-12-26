@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     # and in the README/UI snippets. No trailing slash.
     # On Render it falls back to RENDER_EXTERNAL_URL, which Render sets automatically.
     public_base_url: str = Field("http://localhost:8000", validation_alias=AliasChoices("public_base_url", "render_external_url"))
-    # Port uvicorn listens on (Render sets PORT). Genie calls its own /mcp over loopback.
+    # Fallback for Genie's loopback calls to its own /mcp; normally the port of the incoming request is used.
     port: int = 8000
 
     # --- Database ---------------------------------------------------------
@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     anthropic_effort: str = "low"  # low | medium | high - chat ordering does not need deep thinking
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_api_key: str | None = None
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     # Prices (USD per 1M tokens) used only for the cost column in eval reports.
     # Leave unset to use the built-in table in app/agent/llm.py.
     llm_price_input_per_m: float | None = None

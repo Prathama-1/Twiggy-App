@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.genie import run_turn
 from app.api.deps import current_user, raw_token
+from app.config import get_settings
 from app.db import get_db
 from app.models import ChatSession, User
 
@@ -34,6 +35,13 @@ def _rate_limit(user_id: str) -> None:
     q.append(now)
 
 
+def _own_mcp_url(request: Request) -> str:
+    """Genie calls this same server's /mcp. Use the port the server really listens on, so it works
+    whatever --port was given; the PORT setting is only a fallback (e.g. a Unix socket has no port)."""
+    port = (request.scope.get("server") or (None, None))[1]
+    return f"http://127.0.0.1:{port}/mcp" if port else get_settings().internal_mcp_url
+
+
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     session_id: str | None = None
@@ -42,7 +50,7 @@ class ChatIn(BaseModel):
 @router.post("")
 async def chat(body: ChatIn, request: Request, user: User = Depends(current_user)):
     _rate_limit(user.id)
-    token = raw_token(request)
+    token, mcp_url = raw_token(request), _own_mcp_url(request)
     queue: asyncio.Queue = asyncio.Queue()
 
     async def emit(event: str, data: dict) -> None:
@@ -51,7 +59,7 @@ async def chat(body: ChatIn, request: Request, user: User = Depends(current_user
     async def runner() -> None:
         try:
             await run_turn(user_id=user.id, token=token or "", session_id=body.session_id,
-                           message=body.message.strip(), emit=emit)
+                           message=body.message.strip(), emit=emit, mcp_url=mcp_url)
         finally:
             await queue.put(None)
 
