@@ -240,7 +240,7 @@ async def order_out(db: AsyncSession, order: Order, now: datetime | None = None)
         restaurant_name=sanitize_name(restaurant.name) if restaurant else order.restaurant_id,
         items=[OrderLine(dish_id=i.dish_id, name=i.name, quantity=i.quantity, unit_price=i.unit_price) for i in order.items],
         total=order.total, eta_minutes=order.eta_minutes, placed_at=iso(order.placed_at) or "",
-        estimated_delivery_at=iso(delivered_at) or "", minutes_remaining=remaining,
+        minutes_remaining=remaining,
         delivery_address=AddressOut(**order.delivery_address),
         timeline=[TimelineEntry(status=e.status, at=iso(e.at) or "") for e in sorted(order.events, key=lambda e: e.at)],
         can_cancel=order.status in CANCELLABLE, cancelled_at=iso(order.cancelled_at), cancel_reason=order.cancel_reason,

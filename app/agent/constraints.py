@@ -30,6 +30,7 @@ class Constraints:
     min_spice: int | None = None
     max_spice: int | None = None
     no_max: bool = False  # "forget the budget": drop the cap named earlier
+    wanted: str | None = None  # "10 paneer biryanis": kept as a reminder, not a limit
 
     def is_empty(self) -> bool:
         return not (self.avoid_allergens or self.diet or self.max_total or self.max_eta_minutes
@@ -53,6 +54,22 @@ _ALLERGEN_PATTERNS = [
     r"(?:free|allergy|allergies|allergic|intolerant|intolerance)\b",
     rf"\b(?:can'?t|cannot|don'?t|do not|never)\s+(?:eat|have|want|add|put|use|include|give me)\s+(?:any\s+)?({_ALLERGEN_LIST})",
 ]
+
+
+# "order 10 paneer biryanis" -> "10 paneer biryanis". A number of people, minutes, rupees or stars isn't a number of dishes.
+_PORTIONS = re.compile(
+    r"\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\s+(?:x\s+)?"
+    r"((?!(?:min|mins|minutes?|hrs?|hours?|kms?|rs|rupees?|inr|people|persons?|friends|guests|kids|adults|stars?|rating|or|to|and|of|"
+    r"max|se|tak|ke|am|pm|for|in|please|more|less|x)\b)[a-z]+"
+    r"(?:\s+(?!(?:for|from|in|under|below|within|with|without|that|which|and|or|please|pls|at|to|no|by|on|as|today|tonight|now|but|less|max)\b)[a-z]+){0,3})")
+_NOT_PORTIONS_BEFORE = re.compile(r"(?:\b(?:for|in|within|under|below|above|over|than|least|most|level|spice|rs|flat|room|sector|make it)\s*|[.\d₹:/-])$")
+
+
+def _portions(t: str) -> str | None:
+    for m in _PORTIONS.finditer(t):
+        if m.group(1) not in ("0", "1") and not _NOT_PORTIONS_BEFORE.search(t[:m.start()]):
+            return f"{m.group(1)} {m.group(2)}"
+    return None
 
 
 def _plain_numbers(t: str) -> str:
@@ -106,6 +123,7 @@ def extract_constraints(text: str) -> Constraints:
         c.min_spice = 4
     elif re.search(r"\b(spicy|teekha|tikha|hot and spicy|spice lover)\b", t):
         c.min_spice = 3
+    c.wanted = _portions(t)
     return c
 
 
@@ -120,6 +138,8 @@ def merge(session: dict, new: Constraints) -> dict:
     for key in ("max_total", "max_eta_minutes"):
         if getattr(new, key):
             merged[key] = getattr(new, key)
+    if new.wanted:
+        merged["wanted"] = new.wanted
     if new.min_spice is not None or new.max_spice is not None:
         merged["min_spice"], merged["max_spice"] = new.min_spice, new.max_spice
     return merged

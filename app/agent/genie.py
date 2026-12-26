@@ -153,6 +153,9 @@ def context_block(profile: dict, cart: dict, constraints: dict) -> str:
         lines.append(f"Cart from {cart.get('restaurant_name')} ({cart.get('restaurant_id')}): {items}; total Rs {cart.get('total')}; ETA {cart.get('eta_minutes')} min.")
     else:
         lines.append("Cart: empty.")
+        if constraints.get("wanted"):  # models forget the number, or the dish, once the first choice isn't available
+            lines.append(f"Asked for: {constraints['wanted']}. If you offer something else instead, keep that number of portions and "
+                         "pick the closest dish (search the main words one by one), unless the user has since changed the request.")
     usual = [u for u in profile.get("usual", []) if u.get("still_allowed")]
     if usual:
         lines.append("Usual orders: " + "; ".join(f"{u['dish_name']} ({u['dish_id']}) from {u['restaurant_name']} ({u['restaurant_id']}), {u['times_ordered']}x" for u in usual))
@@ -250,7 +253,7 @@ class Turn:
         self.state["pending"] = None
         if not is_error:
             self.state["last_order_id"] = data["order_id"]
-            # That request is done: its spend/time/spice limits end here. Diet and allergens stay for the chat.
+            # That request is done: its spend/time/spice limits and number of portions end here. Diet and allergens stay for the chat.
             c = self.state.get("constraints", {})
             self.state["constraints"] = {k: c[k] for k in ("avoid_allergens", "diet") if c.get(k)}
             cart, _ = await self.mcp.call("view_cart", {})

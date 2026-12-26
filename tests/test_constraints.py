@@ -31,7 +31,7 @@ def test_intent_1_constraints():
     ("forget the budget", {"no_max": True}),
     ("deliver within 120 minutes", {"max_eta_minutes": 120}),  # was read as a cap of Rs 12
     ("within 30-40 minutes", {}),
-    ("two biryanis under 300 each", {}),  # a price per item, not a cap on the order
+    ("two biryanis under 300 each", {"wanted": "two biryanis"}),  # a price per item, not a cap on the order
     ("no peanuts or dairy", {"avoid_allergens": ["dairy", "peanut"]}),
     ("avoid peanuts and soy", {"avoid_allergens": ["peanut", "soy"]}),
     ("I have an allergy to peanuts", {"avoid_allergens": ["peanut"]}),
@@ -55,6 +55,17 @@ def test_merge_only_tightens_allergens_and_diet():
     s = merge(s, extract_constraints("ok budget up to 500"))
     assert s["max_total"] == 500
     assert "max_total" not in merge(s, extract_constraints("forget the budget"))
+
+
+@pytest.mark.parametrize("text,wanted", [
+    ("order 10 paneer biryanis for the office", "10 paneer biryanis"), ("two masala dosas under 400 please", "two masala dosas"),
+    ("5 x veg pulao, no peanuts", "5 veg pulao"), ("chicken biryani for two", None), ("dinner for 4 people under 900", None),
+    ("something spicy in 30 minutes", None), ("under 50 rupees", None), ("a 4 star place", None), ("make it two", None),
+    ("rated 4.5 or more", None), ("1 masala dosa", None),
+])
+def test_number_of_portions(text, wanted):
+    assert extract_constraints(text).wanted == wanted
+    assert merge({"wanted": "3 idlis"}, extract_constraints(text))["wanted"] == (wanted or "3 idlis")
 
 
 @pytest.mark.parametrize("text,yes", [

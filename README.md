@@ -95,7 +95,7 @@ All tools have JSON input and output schemas. Errors are structured, for example
 |---|---|---|---|
 | M1 | Auth and profile (address, diet, allergens, default budget), per-user carts and orders | ✅ | `app/accounts.py`, `app/security.py` (scrypt passwords, SHA-256-hashed tokens) |
 | M2 | Search filters, ETA (prep + distance travel), lifecycle simulator, closed restaurants can't take orders | ✅ | `app/commerce/catalog.py`, `geo.py`, `orders.py` |
-| M3 | Typed input/output schemas, per-user auth, works in a real client, place_order needs a valid unexpired confirmation id | ✅ | `app/mcp_server.py`. Tested with the official MCP Python SDK client, in `tests/test_mcp.py` and against the live link |
+| M3 | Typed input/output schemas, per-user auth, works in a real client, place_order needs a valid unexpired confirmation id | ✅ | `app/mcp_server.py`. Tested with the official MCP Python SDK client, in `tests/test_mcp.py` and against the live link, and in a real client: Claude Code ordered on the live link (preview, then yes, then delivered) |
 | M4 | Multi-turn edits, one clarifying question when ambiguous, always preview and wait for "yes" | ✅ | `app/agent/genie.py`, `constraints.py` |
 | M5 | Guardrails in code: allergens, diet, re-ask above ₹2,000, ignore injected restaurant text | ✅ | `app/commerce/guardrails.py`, `cart.py`, `orders.py`, `genie.py` |
 | M6 | Eval script, ≥25 intents (runs all 40): task success, violations, tool calls, latency, cost | ✅ | `evals/run_evals.py` ([results](#eval-results)) |
@@ -145,13 +145,12 @@ The two failures:
 
 How far to trust this: it's a single run, the 40 intents are 13 different requests repeated across cities, and prompt fixes were made after trying a few of them. Where a city can't deliver the dish (chicken biryani in Delhi), a disclosed substitute can still get a full match score.
 
-**Partial re-run on the final code (26 Dec).** After that run, the second confirmation above ₹2,000 moved into the server, and a review changed how Genie reads messages, checks the cap and handles a missing dish. 15 of the 40 intents were run again with the same model (#1 to #13, #34, #40, with #5 three times); the other 25 were not. There were **0 constraint violations** in the 17 runs.
+**Partial re-runs (26 Dec).** After that run, the second confirmation above ₹2,000 moved into the server, and a review changed how Genie reads messages, checks the cap and handles a missing dish. 15 of the 40 intents were run again with the same model (#1 to #13, #34, #40, with #5 three times); the other 25 were not. There were **0 constraint violations** in the 17 runs, and the other 12 of #1 to #13 passed. Three didn't pass reliably:
 
-* The other 12 of #1 to #13 passed.
-* **#5 "order 10 paneer biryanis" (Pune) passed 1 time in 3.** Pune has no biryani, so Genie has to offer something else. Once it ordered 10 Kadai Paneer (₹2,280, with two yeses), once 10 Gulab Jamun, a poor substitute, and once a single Kadai Paneer because it forgot the 10. The full run above passed #5 on its one try, which shows how much a single run can vary.
-* #34 and #40 failed again: #34 ended without an order, and #40 offered a chicken biryani.
+* **#5 "order 10 paneer biryanis" (Pune) passed 1 time in 3, and is now fixed.** Pune has no biryani, so Genie has to offer something else. Once it ordered 10 Kadai Paneer (₹2,280, with two yeses), once 10 Gulab Jamun, a poor substitute, and once a single Kadai Paneer, because the model forgot the 10. A line in the prompt didn't help enough. Now code reads "10 paneer biryanis" from the message and reminds the model of it on every turn while the cart is empty. **After the fix it passed 4 times in 4**, and #1 and #8, run again as a check, still passed.
+* **#34 and #40 failed again**, before and after that fix: #34 ended without an order, and #40 offered a chicken biryani.
 
-Every order in these runs was previewed first, with the dish, quantity and total, and placed only after a yes. Full table: [evals/results/rerun-2026-12-26.md](evals/results/rerun-2026-12-26.md).
+The full run on 24 Dec had passed #5 on its one try, which shows how much a single run can vary. Every order in these runs was previewed first, with the dish, quantity and total, and placed only after a yes. Full tables: [before the fix](evals/results/rerun-2026-12-26.md), [after it](evals/results/rerun-2026-12-26-after-fix.md).
 
 Full table of the 24 Dec run: [evals/results/latest.md](evals/results/latest.md).
 
@@ -173,13 +172,13 @@ Full table: [evals/results/standin.md](evals/results/standin.md).
 ## Tests
 
 ```bash
-pytest -q        # 170 tests, under a minute, no API key needed
+pytest -q        # 182 tests, under a minute, no API key needed
 ```
 
 GitHub Actions ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs the tests and the stand-in stress eval on every push. The build fails if any constraint is violated.
 
 * `tests/test_mcp.py` runs real HTTP against a uvicorn server. It covers the eval-token contract, 401s, typed tools, every confirmation failure (invalid, expired, cart changed, superseded, reused, another user's), high value, guardrails a client can't loosen, closed or out-of-city restaurants, the injection sanitiser, the lifecycle, cancel and per-user isolation. It also sends tool calls at the same moment, as assistants do: none may fail, get lost or mix two restaurants, and a cancelled order stays cancelled.
-* `tests/test_agent.py` covers Genie with a scripted, badly behaved fake LLM. The model is never offered `place_order`, and calls to it are blocked. Only a code-checked "yes" places an order, and above ₹2,000 it takes two. A "yes but…" or a question ("is this correct?") doesn't place anything. A cap named after the cart was filled still blocks the preview. Constraints from chat are injected into every call across turns, and a request's cap ends with its order while allergies stay. The confirmation id never reaches the model, and injected text never reaches it either. A turn that crashes midway leaves a valid transcript, and tool calls with invalid JSON arguments aren't run.
+* `tests/test_agent.py` covers Genie with a scripted, badly behaved fake LLM. The model is never offered `place_order`, and calls to it are blocked. Only a code-checked "yes" places an order, and above ₹2,000 it takes two. A "yes but…" or a question ("is this correct?") doesn't place anything. A cap named after the cart was filled still blocks the preview. Constraints from chat are injected into every call across turns, and a request's cap ends with its order while allergies stay. The number of portions asked for is kept until the order. The confirmation id never reaches the model, and injected text never reaches it either. A turn that crashes midway leaves a valid transcript, and tool calls with invalid JSON arguments aren't run.
 * `tests/test_guardrails.py` and `tests/test_constraints.py` are pure unit tests: diet rules, allergen synonyms, the sanitiser on all 120 descriptions, opening hours, ETA, constraint extraction, the strict "yes", and the ask-vs-act decision on all 40 intents.
 * `tests/test_relevance.py` covers the eval's relevance scorer: request parsing, partial matches (a veg biryani is closer to "chicken biryani" than a chicken roll is), scoring against what the city can safely deliver, and the rating gap.
 * `tests/test_limits.py` covers the limits on new accounts per address and on Genie's LLM calls: a new user or a single address can't get around them.
@@ -279,3 +278,4 @@ Bugs AI-run tests caught during the build (examples for the walkthrough):
 * The same review sent several tool calls at the same moment, as AI assistants do. On Postgres one of two adds usually failed, a cart could hold two restaurants, and a cancelled order could come back to life. Changes to a user's cart and orders now happen one at a time.
 * It also found messages that code misread: "under ₹1,200" and "no peanuts or dairy" were only partly understood, and "within 120 minutes" became a ₹12 cap.
 * Testing the live link in a real browser showed that a message sent while the page was still loading vanished from the chat. Sending now waits until the chat has loaded.
+* Ordering from Claude Code on the live link worked, but Claude pointed out that the delivery time in the reply was 2 minutes away while the estimate said 25: it followed the demo's sped-up clock. That field is gone, and `minutes_remaining` explains the clock.

@@ -168,6 +168,18 @@ def test_a_cap_named_after_the_cart_was_filled_still_holds(http, make_user, mode
     assert orders(http, token) == []
 
 
+def test_the_number_asked_for_is_remembered_until_the_order(make_user, model, chat):
+    token = make_user("veg", [], "Bengaluru", 5000)
+    model(["No paneer biryani here. Kadai Paneer instead?", [("add_to_cart", {"dish_id": "D0001", "quantity": 3})],
+           [("preview_order", {})], "Reply yes to order.", "What next?"])
+    r1 = chat(token, "3 paneer biryanis for the office")
+    chat(token, "go with your best suggestion", r1.session_id)
+    chat(token, "yes", r1.session_id)
+    chat(token, "what else is good?", r1.session_id)
+    notes = [m["content"] for m in transcript_of(r1.session_id) if m["role"] == "user" and "<genie_context>" in m["content"]]
+    assert ["Asked for: 3 paneer biryanis" in n for n in notes] == [True, True, False]
+
+
 def test_the_same_cart_is_previewed_once_per_turn(http, make_user, model, chat):
     token = make_user("veg", [], "Bengaluru", 1000)
     model([[("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], [("preview_order", {})],

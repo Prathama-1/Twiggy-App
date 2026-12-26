@@ -142,8 +142,8 @@ class OrderOut(BaseModel):
     total: int
     eta_minutes: int
     placed_at: str
-    estimated_delivery_at: str
-    minutes_remaining: int
+    minutes_remaining: int = Field(description="Minutes left by eta_minutes. The demo simulator runs faster than real time, "
+                                               "so the times in placed_at and timeline are closer together")
     delivery_address: AddressOut
     timeline: list[TimelineEntry]
     can_cancel: bool
