@@ -1,6 +1,8 @@
 """End-to-end over real HTTP: the eval-token contract, MCP auth, typed tools, the confirmation-id
 rules, guardrails, closed restaurants, the order lifecycle and per-user isolation."""
 
+import asyncio
+
 import pytest
 from mcp import Client
 from mcp.client.oauth import BearerAuth
@@ -182,6 +184,34 @@ async def test_lifecycle_and_cancel(server, make_user):
         assert await m.error("cancel_order", {"order_id": o2["order_id"]}) == "ORDER_NOT_CANCELLABLE"
 
 
+async def test_tool_calls_sent_at_the_same_time_do_not_clash(server, make_user):
+    """Assistants send several tool calls at once: none may fail, get lost or mix two restaurants."""
+    async with Mcp(server, make_user("nonveg", [], "Bengaluru")) as m:
+        await asyncio.gather(*[m.call("add_to_cart", {"dish_id": d}) for d in ("D0001", "D0009", "D0001", "D0001")])
+        cart = await m.call("view_cart")
+        assert {i["dish_id"]: i["quantity"] for i in cart["items"]} == {"D0001": 3, "D0009": 1}
+
+    async with Mcp(server, make_user("nonveg", [], "Bengaluru")) as m:
+        found = (await m.call("search_restaurants", {"limit": 2}))["restaurants"]
+        results = await asyncio.gather(*[m.call("add_to_cart", {"dish_id": r["top_dishes"][0]["id"]}) for r in found])
+        assert [r["error"]["code"] for r in results if "error" in r] == ["CART_RESTAURANT_CONFLICT"]
+        assert (await m.call("view_cart"))["item_count"] == 1
+
+
+async def test_a_cancelled_order_stays_cancelled_while_others_poll_it(server, make_user):
+    async with Mcp(server, make_user("veg", [], "Bengaluru")) as m:
+        await m.call("add_to_cart", {"dish_id": "D0001"})
+        order = await m.call("place_order", {"confirmation_id": (await m.call("preview_order"))["confirmation_id"]})
+        oid = {"order_id": order["order_id"]}
+        for table, col, key in (("orders", "placed_at", "id"), ("order_events", "at", "order_id")):  # now it's being prepared
+            sql(f"UPDATE {table} SET {col} = datetime({col}, '-15 seconds') WHERE {key} = ?", (order["order_id"],))
+        await asyncio.gather(*[m.call("track_order", oid) for _ in range(4)], m.call("cancel_order", oid),
+                             *[m.call("track_order", oid) for _ in range(4)])
+        end = await m.call("track_order", oid)
+        stages = [e["status"] for e in end["timeline"]]
+        assert end["status"] == "CANCELLED" and len(stages) == len(set(stages)), stages
+
+
 def test_rest_api_shares_the_same_rules(http, make_user):
     token = make_user("veg", ["peanut"], "Bengaluru")
     r = http.post("/api/cart/items", json={"dish_id": "D0010"}, headers=auth(token))
@@ -198,6 +228,24 @@ def test_search_eta_and_filters(http, make_user):
         assert r["eta_minutes"] <= 30
         for d in r["top_dishes"]:
             assert d["price"] <= 300 and d["spice_level"] >= 3 and d["veg_type"] == "veg" and "peanut" not in d["allergens"]
+
+
+def test_sorting_shows_the_dishes_it_sorts_by(http, make_user):
+    h = auth(make_user("nonveg", [], "Bengaluru"))
+    for sort_by, key in (("price", "price"), ("eta", "eta_minutes")):
+        found = http.get("/api/restaurants", params={"sort_by": sort_by, "limit": 20}, headers=h).json()["restaurants"]
+        first = [r["top_dishes"][0][key] for r in found]
+        assert first == sorted(first)
+        menu = http.get(f"/api/restaurants/{found[0]['id']}/menu", headers=h).json()["dishes"]
+        assert first[0] == min(d[key] for d in menu if d["allowed"])
+
+
+def test_vegan_is_stored_as_veg_without_dairy_and_egg(http, make_user):
+    token = make_user("vegan", ["soy"], "Pune")
+    me = http.get("/api/me", headers=auth(token)).json()
+    assert me["diet"] == "veg" and me["allergens"] == ["dairy", "egg", "soy"]
+    veg = make_user("veg", ["soy"], "Pune")
+    assert http.patch("/api/me", json={"diet": "vegan"}, headers=auth(veg)).json()["allergens"] == ["dairy", "egg", "soy"]
 
 
 def test_profile_update_persists_and_tightens_the_rules(http, make_user):

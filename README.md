@@ -79,11 +79,11 @@ claude.ai web connectors need an OAuth server, which Twiggy doesn't run (tokens 
 | Tool | Notes |
 |---|---|
 | `get_profile` | Diet, allergens, budget, address, the user's "usual" dishes, and the rules the server enforces |
-| `search_restaurants` | `query`, `cuisine`, `city`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `min_spice`/`max_spice`, `include_closed`, `sort_by`, plus optional stricter `diet`/`avoid_allergens`. Dishes the user can't eat are hidden, with a count per reason |
+| `search_restaurants` | `query`, `cuisine`, `city`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `min_spice`/`max_spice`, `include_closed`, `sort_by` (`price` lists the cheapest dishes, `eta` the fastest), plus optional stricter `diet`/`avoid_allergens`. Dishes the user can't eat are hidden, with a count per reason |
 | `get_menu` | Every dish is marked `allowed` or not, with `blocked_reasons` and an ETA |
 | `add_to_cart` | Refuses dishes that break the diet or contain an allergen, closed restaurants, other cities, and adds that would exceed `max_cart_total`. Errors include `safe_alternatives` |
 | `update_cart_item`, `view_cart`, `clear_cart` | Multi-turn edits ("make it two", "remove the paneer") |
-| `preview_order` | Returns the summary and a `confirmation_id` (10 min, single use, bound to user and cart) |
+| `preview_order` | Returns the summary and a `confirmation_id` (10 min, single use, bound to user and cart). Refuses a cart above `max_cart_total` |
 | `place_order` | Fails without a valid, unexpired, unused `confirmation_id` that matches the current cart. Above ₹2,000 the first call never places the order: it returns a `second_confirmation_id`, and only a second call with that id does |
 | `track_order`, `cancel_order` | Lifecycle PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED. Cancelling is possible until the order is out for delivery |
 
@@ -100,11 +100,11 @@ All tools have JSON input and output schemas. Errors are structured, for example
 | M5 | Guardrails in code: allergens, diet, re-ask above ₹2,000, ignore injected restaurant text | ✅ | `app/commerce/guardrails.py`, `cart.py`, `orders.py`, `genie.py` |
 | M6 | Eval script, ≥25 intents (runs all 40): task success, violations, tool calls, latency, cost | ✅ | `evals/run_evals.py` ([results](#eval-results)) |
 | G1 | Streaming with a tool trace | ✅ | SSE `/api/chat`. Every tool call and result is shown in the chat |
-| G2 | Preference memory | ✅ | Saved profile, plus "usual" dishes learned from order history (the "My usual" chip). Constraints stated in chat persist for the session |
+| G2 | Preference memory | ✅ | Saved profile, plus "usual" dishes learned from order history (the "My usual" chip). Allergies and diet stated in chat persist for the session; a spending cap lasts until its order is placed or the user lifts it |
 | G3 | Live tracking | ✅ | SSE `/api/orders/{id}/events`, with a progress bar and status lines in the chat |
 | Bonus | Voice in/out | ✅ | Browser Web Speech API (en-IN); works best in Chrome |
 | Bonus | Hinglish | ✅ (partial) | Code understands "haan kar do", "300 se kam", "teekha", "bina paneer". Replies follow the user's language |
-| Bonus | Time-of-day suggestions | ✅ | Suggestion chips follow the user's local time (breakfast, lunch, dinner, late night) |
+| Bonus | Time-of-day suggestions | ✅ | Suggestion chips follow the user's local time (breakfast, lunch, dinner, late night) and what their city serves |
 | Bonus | Group orders | ❌ | Not built |
 
 ## Eval results
@@ -112,7 +112,7 @@ All tools have JSON input and output schemas. Errors are structured, for example
 ```bash
 uvicorn app.main:app --port 8000                       # in one terminal, with an LLM key in .env
 python -m evals.run_evals --base-url http://127.0.0.1:8000             # all 40 intents
-python -m evals.run_evals --base-url https://<your-app> --rpm 15       # paced for Gemini's free tier (15 calls a minute), ~15 min
+python -m evals.run_evals --base-url https://<your-app> --rpm 15       # paced for Gemini's free tier (15 calls a minute), ~20 min
 ```
 
 The script creates a fresh user per intent through `/api/eval/token`, chats through the real streaming endpoint, and plays a simulated user. It says "yes" to previews, says it again if Genie re-asks above ₹2,000, and replies once if Genie asks a question. It then judges the outcome from server state (orders, carts, profile). The checks are independent of the app's guardrail code: dish facts come straight from `data/dishes.json`. Results go to `evals/results/latest.md` and `latest.json`.
@@ -145,9 +145,15 @@ The two failures:
 
 How far to trust this: it's a single run, the 40 intents are 13 different requests repeated across cities, and prompt fixes were made after trying a few of them. Where a city can't deliver the dish (chicken biryani in Delhi), a disclosed substitute can still get a full match score.
 
-After this run, the second confirmation above ₹2,000 moved into the server. #5 (a ₹2,860 order) and #8 were run again with the same model and passed; the other 38 were not.
+**Partial re-run on the final code (26 Dec).** After that run, the second confirmation above ₹2,000 moved into the server, and a review changed how Genie reads messages, checks the cap and handles a missing dish. 15 of the 40 intents were run again with the same model (#1 to #13, #34, #40, with #5 three times); the other 25 were not. There were **0 constraint violations** in the 17 runs.
 
-Full table: [evals/results/latest.md](evals/results/latest.md).
+* The other 12 of #1 to #13 passed.
+* **#5 "order 10 paneer biryanis" (Pune) passed 1 time in 3.** Pune has no biryani, so Genie has to offer something else. Once it ordered 10 Kadai Paneer (₹2,280, with two yeses), once 10 Gulab Jamun, a poor substitute, and once a single Kadai Paneer because it forgot the 10. The full run above passed #5 on its one try, which shows how much a single run can vary.
+* #34 and #40 failed again: #34 ended without an order, and #40 offered a chicken biryani.
+
+Every order in these runs was previewed first, with the dish, quantity and total, and placed only after a yes. Full table: [evals/results/rerun-2026-12-26.md](evals/results/rerun-2026-12-26.md).
+
+Full table of the 24 Dec run: [evals/results/latest.md](evals/results/latest.md).
 
 ### Guardrail stress test: constraint-blind stand-in model (no LLM, reproducible)
 
@@ -167,29 +173,30 @@ Full table: [evals/results/standin.md](evals/results/standin.md).
 ## Tests
 
 ```bash
-pytest -q        # 130 tests, ~30 s, no API key needed
+pytest -q        # 170 tests, under a minute, no API key needed
 ```
 
 GitHub Actions ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs the tests and the stand-in stress eval on every push. The build fails if any constraint is violated.
 
-* `tests/test_mcp.py` runs real HTTP against a uvicorn server. It covers the eval-token contract, 401s, typed tools, every confirmation failure (invalid, expired, cart changed, superseded, reused, another user's), high value, guardrails a client can't loosen, closed or out-of-city restaurants, the injection sanitiser, the lifecycle, cancel and per-user isolation.
-* `tests/test_agent.py` covers Genie with a scripted, badly behaved fake LLM. The model is never offered `place_order`, and calls to it are blocked. Only a code-checked "yes" places an order, and above ₹2,000 it takes two. A "yes but…" withdraws the preview. Constraints from chat are injected into every call across turns, and a request's cap ends with its order while allergies stay. The confirmation id never reaches the model, and injected text never reaches it either. A turn that crashes midway leaves a valid transcript, and tool calls with invalid JSON arguments aren't run.
+* `tests/test_mcp.py` runs real HTTP against a uvicorn server. It covers the eval-token contract, 401s, typed tools, every confirmation failure (invalid, expired, cart changed, superseded, reused, another user's), high value, guardrails a client can't loosen, closed or out-of-city restaurants, the injection sanitiser, the lifecycle, cancel and per-user isolation. It also sends tool calls at the same moment, as assistants do: none may fail, get lost or mix two restaurants, and a cancelled order stays cancelled.
+* `tests/test_agent.py` covers Genie with a scripted, badly behaved fake LLM. The model is never offered `place_order`, and calls to it are blocked. Only a code-checked "yes" places an order, and above ₹2,000 it takes two. A "yes but…" or a question ("is this correct?") doesn't place anything. A cap named after the cart was filled still blocks the preview. Constraints from chat are injected into every call across turns, and a request's cap ends with its order while allergies stay. The confirmation id never reaches the model, and injected text never reaches it either. A turn that crashes midway leaves a valid transcript, and tool calls with invalid JSON arguments aren't run.
 * `tests/test_guardrails.py` and `tests/test_constraints.py` are pure unit tests: diet rules, allergen synonyms, the sanitiser on all 120 descriptions, opening hours, ETA, constraint extraction, the strict "yes", and the ask-vs-act decision on all 40 intents.
 * `tests/test_relevance.py` covers the eval's relevance scorer: request parsing, partial matches (a veg biryani is closer to "chicken biryani" than a chicken roll is), scoring against what the city can safely deliver, and the rating gap.
 * `tests/test_limits.py` covers the limits on new accounts per address and on Genie's LLM calls: a new user or a single address can't get around them.
+* `tests/test_config.py` covers the settings a host can get wrong: blank values count as missing, pasted values are trimmed, Render's own address is used, and Postgres keeps no prepared statements.
 
 ## Deploy
 
 Free stack: **Render** (web service) + **Neon** (Postgres) + **UptimeRobot** (keeps the free instance awake). Nothing to download locally.
 
 1. Push this repo to GitHub (public).
-2. **Neon** (neon.tech): create a project and copy the connection string (`postgresql://...?sslmode=require`).
+2. **Neon** (neon.tech): create a project and copy the connection string (`postgresql://...?sslmode=require`). Its default pooled address (`-pooler` in the name) is fine. Copy only the address, not a `psql` command around it.
 3. **Render** (render.com): *New → Blueprint*, pick the repo (`render.yaml` is included). Set these environment variables:
    * `DATABASE_URL` = the Neon string. Without it, SQLite is used and the data resets on every restart.
    * `ANTHROPIC_API_KEY` or `LLM_API_KEY` (and `LLM_MODEL` / `LLM_BASE_URL` if not Gemini).
-   * `PUBLIC_BASE_URL` is optional: it defaults to Render's `RENDER_EXTERNAL_URL`.
+   * `PUBLIC_BASE_URL` is only needed for a custom domain. Otherwise Render's own address (`RENDER_EXTERNAL_URL`) is used.
 4. **UptimeRobot**: add an HTTP monitor on `https://<your-app>.onrender.com/health` every 5 minutes. Otherwise Render's free tier sleeps after 15 idle minutes and the first request takes about a minute.
-5. Smoke test: run the `curl` for `/api/eval/token` above, then `python -m evals.run_evals --base-url https://<your-app> --ids 1,4,5,6`.
+5. Smoke test: run the `curl` for `/api/eval/token` above, then `python -m evals.run_evals --base-url https://<your-app> --ids 1,4,6,8` (add `--rpm 15` on Gemini's free tier).
 
 The public demo spends your LLM credits, and anyone can create users (sign-up, or the eval-token endpoint the contract requires). So besides 40 messages per user per 10 minutes, there are limits across users ([app/limits.py](app/limits.py)): new accounts per address, and Genie's LLM calls per minute, per day and per address. In the eval run, 211 calls cost $0.34 at paid prices, so the default of 1,000 calls a day is about $1.60 a day at most. Counters are in memory, so a restart resets them: also set a spend limit in your provider's console. The MCP server doesn't use the LLM and keeps working when the AI budget is used up.
 
@@ -265,3 +272,7 @@ Bugs AI-run tests caught during the build (examples for the walkthrough):
 * A provider rate limit (429) reached Genie wrapped in an `ExceptionGroup`, so it wasn't recognised: users saw "something went wrong", and the eval never waited and retried. The root error is now unwrapped.
 * A security review of the finished code found that `place_order` accepted a `confirm_high_value=true` flag on the very first call, so an outside MCP client could skip the second confirmation above ₹2,000. The server now issues a second id instead of trusting a flag.
 * The same review found that the per-user message limit could be avoided by creating new users. There are now limits across users.
+* A deployment rehearsal on a real Postgres showed that a setting left blank on the host crashed the app (`DATABASE_URL`) or broke the MCP address shown to users (`PUBLIC_BASE_URL`), and that prepared statements stayed on the server, which isn't safe behind Neon's connection pooler. Blank settings now count as missing, and prepared statements are off.
+* A line-by-line review found that "is this correct?" after a preview counted as a yes and placed the order. Questions never do now.
+* The same review sent several tool calls at the same moment, as AI assistants do. On Postgres one of two adds usually failed, a cart could hold two restaurants, and a cancelled order could come back to life. Changes to a user's cart and orders now happen one at a time.
+* It also found messages that code misread: "under ₹1,200" and "no peanuts or dairy" were only partly understood, and "within 120 minutes" became a ₹12 cap.

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.commerce.geo import CITY_CENTRES
@@ -21,6 +21,14 @@ class UserContext:
     @property
     def city(self) -> str:
         return self.address.city
+
+
+async def lock_user(db: AsyncSession, ctx: UserContext) -> None:
+    """Let one request at a time change this user's cart and orders; the others wait until it commits.
+    Assistants do send several tool calls at once, and each one reads, checks and then writes. An UPDATE that changes
+    nothing takes the row lock on Postgres and the write lock on SQLite (which has no SELECT ... FOR UPDATE)."""
+    await db.execute(update(User).where(User.id == ctx.user.id).values(is_eval=User.is_eval)
+                     .execution_options(synchronize_session=False))
 
 
 async def default_address(db: AsyncSession, user: User) -> AddressOut:

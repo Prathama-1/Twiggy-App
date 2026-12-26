@@ -40,7 +40,7 @@ Emit = Callable[[str, dict], Awaitable[None]]
 CODE_ONLY_TOOLS = {"place_order"}  # never offered to the model
 CART_TOOLS = {"add_to_cart", "update_cart_item", "clear_cart"}
 CONSTRAINT_TOOLS = {"search_restaurants", "get_menu", "add_to_cart", "preview_order"}  # accept diet/avoid_allergens
-CAP_TOOLS = {"add_to_cart", "update_cart_item"}  # accept max_cart_total
+CAP_TOOLS = {"add_to_cart", "update_cart_item", "preview_order"}  # accept max_cart_total
 CONFIRMATION_PLACEHOLDER = "(held by Genie: the order is placed only when the user replies yes)"
 
 
@@ -89,7 +89,8 @@ def enforce_constraints(name: str, args: dict, constraints: dict) -> dict:
     Only ever tightens: allergens are unioned, diet takes the stricter, the cap takes the lower."""
     args = dict(args)
     if name in CONSTRAINT_TOOLS:
-        extra = sorted(set(args.get("avoid_allergens") or []) | set(constraints.get("avoid_allergens") or []))
+        named = args.get("avoid_allergens") or []
+        extra = sorted(set([named] if isinstance(named, str) else named) | set(constraints.get("avoid_allergens") or []))
         if extra:
             args["avoid_allergens"] = extra
         if constraints.get("diet") or args.get("diet"):
@@ -366,7 +367,9 @@ class Turn:
             return
         cart, is_error = await self.mcp.call("view_cart", {})
         if not is_error and cart.get("items"):
-            await self.tool("preview_order", self._constraint_args("preview_order"), by="genie-code", call_id="code-preview")
+            data, refused = await self.tool("preview_order", self._constraint_args("preview_order"), by="genie-code", call_id="code-preview")
+            if refused:  # so a "yes" would order nothing: say why
+                await self.say(f"\n\nActually, this can't be ordered yet: {data.get('error', {}).get('message', 'the preview failed')}")
 
     def _preview_checks(self, preview: dict) -> list[str]:
         """Facts code verified about the previewed cart, so the model reports them honestly."""

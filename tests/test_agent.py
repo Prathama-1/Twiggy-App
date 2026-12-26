@@ -145,6 +145,29 @@ def test_a_request_for_yes_always_has_a_preview_behind_it(http, make_user, model
     assert r3.of("order")[0]["total"] == 343 and r3.done["llm_calls"] == 0
 
 
+def test_a_question_about_the_preview_does_not_place_the_order(http, make_user, model, chat):
+    token = make_user("veg", [], "Bengaluru", 1000)
+    model([[("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], "Rs 343. Reply yes to place it.",
+           "Yes, one Mysore Masala Dosa. Reply yes to place it."])
+    r1 = chat(token, "a mysore masala dosa from R001 please")
+    r2 = chat(token, "is this correct?", r1.session_id)
+    assert orders(http, token) == [] and r2.of("preview")  # answered, and previewed again for a real yes
+    chat(token, "yes", r1.session_id)
+    assert len(orders(http, token)) == 1
+
+
+def test_a_cap_named_after_the_cart_was_filled_still_holds(http, make_user, model, chat):
+    token = make_user("veg", [], "Bengaluru", 1000)
+    m = model([[("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], "Rs 343. Reply yes to place it.",
+               [("preview_order", {})], "Here it is, Rs 343. Reply yes to place it."])
+    r1 = chat(token, "a mysore masala dosa from R001 please")
+    r2 = chat(token, "actually keep it under 300", r1.session_id)
+    assert m.tool_results[-1][1]["error"]["code"] == "BUDGET_LIMIT_EXCEEDED" and not r2.of("preview")
+    assert "can't be ordered yet" in r2.text  # the model asked for a yes that nothing stood behind: code says so
+    chat(token, "yes", r1.session_id)
+    assert orders(http, token) == []
+
+
 def test_the_same_cart_is_previewed_once_per_turn(http, make_user, model, chat):
     token = make_user("veg", [], "Bengaluru", 1000)
     model([[("add_to_cart", {"dish_id": "D0001"})], [("preview_order", {})], [("preview_order", {})],

@@ -130,7 +130,7 @@ def build_mcp_server() -> MCPServer:
         min_spice: Annotated[int | None, Field(ge=0, le=5, description="Minimum spice level, 0-5 ('spicy' is about 3+)")] = None,
         max_spice: Annotated[int | None, Field(ge=0, le=5, description="Maximum spice level, 0-5 ('mild' is about 0-2)")] = None,
         include_closed: Annotated[bool, Field(description="Also list closed restaurants (they still cannot take orders)")] = False,
-        sort_by: Annotated[Literal["relevance", "rating", "eta", "price"], Field()] = "relevance",
+        sort_by: Annotated[Literal["relevance", "rating", "eta", "price"], Field(description="'price' lists the cheapest dishes first, 'eta' the fastest")] = "relevance",
         limit: Annotated[int, Field(ge=1, le=20)] = 8,
         diet: DietParam = None,
         avoid_allergens: AvoidParam = None,
@@ -201,11 +201,16 @@ def build_mcp_server() -> MCPServer:
         return await _run(lambda db, ctx: cart.clear_cart(db, ctx))
 
     @tool(annotations=WRITE)
-    async def preview_order(diet: DietParam = None, avoid_allergens: AvoidParam = None) -> PreviewResult:
+    async def preview_order(
+        max_cart_total: Annotated[int | None, Field(ge=1, description="The user's spending cap for this request. The preview is refused if the cart is above it.")] = None,
+        diet: DietParam = None,
+        avoid_allergens: AvoidParam = None,
+    ) -> PreviewResult:
         """Validate the cart and return an order summary with a confirmation_id (valid 10 minutes,
         single use). Show the summary to the user and wait for their explicit confirmation before
         calling place_order. A new preview invalidates earlier confirmation ids."""
-        return await _run(lambda db, ctx: orders.preview_order(db, ctx), diet=diet, avoid_allergens=avoid_allergens)
+        return await _run(lambda db, ctx: orders.preview_order(db, ctx, max_cart_total=max_cart_total),
+                          diet=diet, avoid_allergens=avoid_allergens)
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True))
     async def place_order(

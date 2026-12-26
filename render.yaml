@@ -10,8 +10,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.6
-      - key: PUBLIC_BASE_URL
-        sync: false   # e.g. https://twiggy-genie.onrender.com
+      # PUBLIC_BASE_URL is only needed for a custom domain: Render provides its own address by itself.
       - key: DATABASE_URL
         sync: false   # Neon Postgres URL (free tier); without it data resets on every restart
       - key: ANTHROPIC_API_KEY

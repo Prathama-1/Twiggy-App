@@ -41,7 +41,10 @@ def _make_engine(url: str) -> AsyncEngine:
 
         return engine
     # Postgres (Neon). pre_ping survives Neon's scale-to-zero closing idle connections.
-    return create_async_engine(url, pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=300)
+    # Neon's default URL goes through a pooler that can switch server connections between transactions,
+    # so psycopg must not keep prepared statements ("prepared statement ... does not exist").
+    return create_async_engine(url, pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=300,
+                               connect_args={"prepare_threshold": None})
 
 
 def get_engine() -> AsyncEngine:

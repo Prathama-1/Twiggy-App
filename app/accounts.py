@@ -2,7 +2,7 @@
 
 import secrets
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,11 +39,25 @@ def check_allergens(v: list[str]) -> list[str]:
     return sorted(out)
 
 
+def is_vegan(diet: object) -> bool:
+    return isinstance(diet, str) and diet.strip().lower() == "vegan"
+
+
+VEGAN_AVOIDS = ("dairy", "egg")  # the dataset has no vegan diet: it is stored as veg that also avoids these
+
+
 class ProfileFields(BaseModel):
     diet: str = "nonveg"
     allergens: list[str] = Field(default_factory=list)
     city: str = "Bengaluru"
     budget: int = Field(default=500, ge=50, le=100_000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _vegan(cls, data: object) -> object:
+        if isinstance(data, dict) and is_vegan(data.get("diet")) and isinstance(data.get("allergens", []), list):
+            return {**data, "allergens": [*data.get("allergens", []), *VEGAN_AVOIDS]}
+        return data
 
     @field_validator("diet")
     @classmethod
@@ -118,6 +132,8 @@ async def update_profile(db: AsyncSession, user: User, data: ProfileUpdate) -> U
             user.diet = check_diet(data.diet)
         if data.allergens is not None:
             user.allergens = check_allergens(data.allergens)
+        if is_vegan(data.diet):
+            user.allergens = sorted({*user.allergens, *VEGAN_AVOIDS})
         if data.budget is not None:
             user.default_budget = data.budget
         if data.city is not None or data.locality is not None or data.address_line is not None:

@@ -98,6 +98,9 @@ async def search_restaurants(
     hidden: Counter[str] = Counter()
     closed_matches: list[str] = []
     results: list[RestaurantSummary] = []
+    # Which dishes to show per restaurant: the cheapest for sort_by=price, the fastest for eta, else the best rated.
+    dish_order = {"price": lambda x: (x.price, -x.rating), "eta": lambda x: (x.eta_minutes, -x.rating)}.get(
+        sort_by, lambda x: (-x.rating, x.price))
 
     for r in restaurants:
         if min_rating is not None and r.rating < min_rating:
@@ -132,7 +135,7 @@ async def search_restaurants(
             closed_matches.append(f"{r.name} ({r.id})")
             continue
         description, flagged = sanitize_untrusted_text(r.description)
-        matching.sort(key=lambda x: (-x.rating, x.price))
+        matching.sort(key=dish_order)
         results.append(
             RestaurantSummary(
                 id=r.id, name=sanitize_name(r.name), city=r.city, cuisine=r.cuisine, rating=r.rating,
@@ -146,7 +149,7 @@ async def search_restaurants(
     sorters = {
         "rating": lambda s: (-s.rating, s.eta_minutes),
         "eta": lambda s: (s.eta_minutes, -s.rating),
-        "price": lambda s: (min(d.price for d in s.top_dishes), -s.rating),
+        "price": lambda s: (s.top_dishes[0].price, -s.rating),
         "relevance": lambda s: (-(s.rating + max(d.rating for d in s.top_dishes)) + s.eta_minutes / 30, s.eta_minutes),
     }
     results.sort(key=sorters.get(sort_by, sorters["relevance"]))

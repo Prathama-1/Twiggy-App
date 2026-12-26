@@ -15,13 +15,13 @@ import math
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.commerce.cart import cart_fingerprint, cart_view, load_cart
 from app.commerce.catalog import restaurant_open
-from app.commerce.context import UserContext
+from app.commerce.context import UserContext, lock_user
 from app.commerce.errors import ConfirmationError, GuardrailViolation, NotFound, TwiggyError
 from app.commerce.geo import haversine_km, travel_minutes
 from app.commerce.guardrails import dish_violations, sanitize_name
@@ -53,10 +53,17 @@ async def _validate_cart_orderable(db: AsyncSession, ctx: UserContext):
     return cart, restaurant
 
 
-async def preview_order(db: AsyncSession, ctx: UserContext) -> PreviewResult:
+async def preview_order(db: AsyncSession, ctx: UserContext, *, max_cart_total: int | None = None) -> PreviewResult:
     settings = get_settings()
+    await lock_user(db, ctx)
     cart, _ = await _validate_cart_orderable(db, ctx)
     view = await cart_view(db, ctx, cart)
+    if max_cart_total is not None and view.total > max_cart_total:  # e.g. the cap was named after the cart was filled
+        raise GuardrailViolation(
+            "BUDGET_LIMIT_EXCEEDED",
+            f"The cart is Rs {view.total:,}, above the Rs {max_cart_total:,} limit for this request. "
+            "Take something out, choose something cheaper, or ask the user for a higher limit.",
+            cart_total=view.total, max_cart_total=max_cart_total)
     now = utcnow()
     # Only the newest preview can be used: older outstanding ids are superseded.
     await db.execute(
@@ -129,6 +136,7 @@ async def place_order(db: AsyncSession, ctx: UserContext, confirmation_id: str |
     if not confirmation_id:
         raise ConfirmationError("CONFIRMATION_REQUIRED", "place_order needs the confirmation_id returned by preview_order, "
                                 "after the user has explicitly confirmed the preview.")
+    await lock_user(db, ctx)
     now = utcnow()
     conf = await db.get(OrderConfirmation, confirmation_id.strip())
     if conf is None or conf.user_id != ctx.user.id:  # another user's id is indistinguishable from a fake one
@@ -176,7 +184,7 @@ async def place_order(db: AsyncSession, ctx: UserContext, confirmation_id: str |
 
 # --- Lifecycle simulator ----------------------------------------------------------------
 # Status is a pure function of time since placement (in simulated minutes), so the result is
-# the same whether or not anyone is watching, and it survives restarts. advance_order()
+# the same whether or not anyone is watching, and it survives restarts. _up_to_date()
 # writes any stages that have been reached as OrderEvents with their exact scheduled times.
 
 
@@ -193,21 +201,32 @@ def _at(order: Order, sim_minutes: float) -> datetime:
     return order.placed_at + timedelta(seconds=sim_minutes * get_settings().sim_seconds_per_minute)
 
 
-def advance_order(order: Order, now: datetime) -> bool:
-    """Move the order along its timeline. Returns True if the status changed."""
+def _due_stages(order: Order, now: datetime) -> list[tuple[str, datetime]]:
     if order.status in TERMINAL:
-        return False
+        return []
     reached = {e.status for e in order.events}
-    changed = False
-    for status, offset in _stage_offsets(order):
-        at = _at(order, offset)
-        if at > now:
-            break
-        if status not in reached:
-            order.events.append(OrderEvent(status=status, at=at))
-            order.status = status
-            changed = True
-    return changed
+    return [(status, _at(order, offset)) for status, offset in _stage_offsets(order)
+            if status not in reached and _at(order, offset) <= now]
+
+
+def advance_order(order: Order, now: datetime) -> None:
+    """Move the order along its timeline. Only call this with the user locked (see _up_to_date)."""
+    for status, at in _due_stages(order, now):
+        order.events.append(OrderEvent(status=status, at=at))
+        order.status = status
+
+
+async def _up_to_date(db: AsyncSession, ctx: UserContext, stmt: Select, now: datetime) -> list[Order]:
+    """Load orders and write the stages they have reached. Several pages and assistants may poll the same order, so
+    before writing it takes the lock and reads again: another request may have advanced or cancelled the order."""
+    orders = list((await db.execute(stmt)).scalars())
+    if any(_due_stages(o, now) for o in orders):
+        await lock_user(db, ctx)
+        orders = list((await db.execute(stmt)).scalars())
+        for o in orders:
+            advance_order(o, now)
+        await db.flush()
+    return orders
 
 
 async def order_out(db: AsyncSession, order: Order, now: datetime | None = None) -> OrderOut:
@@ -228,37 +247,34 @@ async def order_out(db: AsyncSession, order: Order, now: datetime | None = None)
     )
 
 
-def _order_query(ctx: UserContext):
+def _order_query(ctx: UserContext) -> Select:
     return (
         select(Order)
         .where(Order.user_id == ctx.user.id)  # per-user isolation: never look up another user's orders
         .options(selectinload(Order.items), selectinload(Order.events))
+        .execution_options(populate_existing=True)
     )
 
 
-async def _load_order(db: AsyncSession, ctx: UserContext, order_id: str | None) -> Order:
+async def _load_order(db: AsyncSession, ctx: UserContext, order_id: str | None, now: datetime) -> Order:
     stmt = _order_query(ctx)
     stmt = stmt.where(Order.id == order_id.strip().upper()) if order_id else stmt.order_by(Order.placed_at.desc()).limit(1)
-    order = (await db.execute(stmt)).scalar_one_or_none()
-    if order is None:
+    orders = await _up_to_date(db, ctx, stmt, now)
+    if not orders:
         raise NotFound("ORDER_NOT_FOUND", "No such order for this user." if order_id else "This user has no orders yet.")
-    return order
+    return orders[0]
 
 
 async def track_order(db: AsyncSession, ctx: UserContext, order_id: str | None = None) -> OrderOut:
-    order = await _load_order(db, ctx, order_id)
     now = utcnow()
-    advance_order(order, now)
-    await db.flush()
-    return await order_out(db, order, now)
+    return await order_out(db, await _load_order(db, ctx, order_id, now), now)
 
 
 async def cancel_order(db: AsyncSession, ctx: UserContext, order_id: str | None, reason: str | None = None) -> OrderOut:
-    order = await _load_order(db, ctx, order_id)
+    await lock_user(db, ctx)
     now = utcnow()
-    advance_order(order, now)
+    order = await _load_order(db, ctx, order_id, now)
     if order.status not in CANCELLABLE:
-        await db.flush()
         raise TwiggyError("ORDER_NOT_CANCELLABLE", f"Order {order.id} is {order.status} and can no longer be cancelled.",
                           status=order.status)
     order.status = "CANCELLED"
@@ -270,9 +286,6 @@ async def cancel_order(db: AsyncSession, ctx: UserContext, order_id: str | None,
 
 
 async def list_orders(db: AsyncSession, ctx: UserContext, limit: int = 10) -> list[OrderOut]:
-    orders = (await db.execute(_order_query(ctx).order_by(Order.placed_at.desc()).limit(limit))).scalars().all()
     now = utcnow()
-    for o in orders:
-        advance_order(o, now)
-    await db.flush()
+    orders = await _up_to_date(db, ctx, _order_query(ctx).order_by(Order.placed_at.desc()).limit(limit), now)
     return [await order_out(db, o, now) for o in orders]

@@ -1,16 +1,17 @@
 """All runtime configuration, read once from environment variables (or a .env file)."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT_DIR / ".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ROOT_DIR / ".env", extra="ignore", str_strip_whitespace=True)
 
     # --- Server -----------------------------------------------------------
     # Public URL of this deployment. Used for MCP OAuth-protected-resource metadata
@@ -64,6 +65,15 @@ class Settings(BaseSettings):
     llm_calls_per_minute: int = 60  # across all users
     llm_calls_per_day: int = 1000  # across all users: the spending cap
     llm_calls_per_ip_per_day: int = 400
+
+    @field_validator("database_url", "public_base_url", mode="before")
+    @classmethod
+    def _blank_means_unset(cls, v: object, info: ValidationInfo) -> object:
+        """Hosting dashboards save an empty box as "": treat it like a setting that isn't there."""
+        if not isinstance(v, str) or v.strip():
+            return v
+        render_url = os.environ.get("RENDER_EXTERNAL_URL") if info.field_name == "public_base_url" else None
+        return render_url or cls.model_fields[info.field_name].default
 
     @field_validator("public_base_url")
     @classmethod

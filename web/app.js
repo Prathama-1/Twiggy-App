@@ -119,13 +119,24 @@ function renderProfileChip() {
   $("#profile-chip").textContent = `${DIET[m.diet]} · ${allergens} · budget ${rupees(m.default_budget)} · ${m.default_address?.line1 || m.city}`;
 }
 
+// Not every city has every cuisine (Bengaluru has no biryani), so don't suggest food that can't be found.
+const SERVED_IN = {
+  desserts: ["Bengaluru", "Delhi", "Pune"],
+  healthy: ["Mumbai", "Delhi", "Hyderabad", "Chennai"],
+  northIndian: ["Bengaluru", "Delhi", "Pune"],
+  southIndian: ["Bengaluru", "Mumbai", "Hyderabad", "Pune", "Chennai"],
+};
+
 // Bonus: suggestions change with the time of day; "your usual" comes from preference memory.
 function renderSuggestions() {
   const h = new Date().getHours();
-  const timely = h < 11 ? ["A light breakfast under ₹200", "Idli or dosa, fastest delivery"]
-    : h < 16 ? ["A quick lunch under ₹300 in 30 minutes", "Something healthy and filling"]
-    : h < 22 ? ["Something spicy under ₹300 in 30 minutes", "Biryani for two"]
-    : ["A late-night dessert under ₹150", "Kuch teekha, 300 ke andar"];
+  const has = (cuisine) => SERVED_IN[cuisine].includes(state.me.city);
+  const dinner = has("northIndian") ? "North Indian dinner for two"
+    : state.me.diet === "jain" ? "South Indian dinner for two" : "Biryani for two";  // no biryani is Jain-friendly
+  const timely = h < 11 ? ["A light breakfast under ₹200", has("southIndian") ? "Idli or dosa, fastest delivery" : "North Indian, fastest delivery"]
+    : h < 16 ? ["A quick lunch under ₹300 in 30 minutes", has("healthy") ? "Something healthy and filling" : "Something light and filling"]
+    : h < 22 ? ["Something spicy under ₹300 in 30 minutes", dinner]
+    : [has("desserts") ? "A late-night dessert under ₹150" : "A late-night snack under ₹200", "Kuch teekha, 300 ke andar"];
   const usual = state.me.usual?.find((u) => u.still_allowed);
   const items = [...(usual ? [`My usual ${usual.dish_name} from ${usual.restaurant_name}`] : []), ...timely, "Track my order"];
   $("#suggestions").innerHTML = items.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
@@ -268,6 +279,8 @@ async function send(text) {
   state.busy = true;
   $("#send-btn").disabled = true;
   $("#input").value = "";
+  // Every message uses up or withdraws the pending preview, so an older card's "Yes" must not confirm a newer one.
+  document.querySelectorAll(".cards [data-yes]").forEach((b) => b.closest(".actions").remove());
   addUser(text);
   const view = addBot();
   scrollDown();

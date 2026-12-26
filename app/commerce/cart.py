@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.commerce.catalog import restaurant_open
-from app.commerce.context import UserContext
+from app.commerce.context import UserContext, lock_user
 from app.commerce.errors import GuardrailViolation, NotFound, TwiggyError
 from app.commerce.geo import haversine_km, travel_minutes
 from app.commerce.guardrails import dish_violations, sanitize_name
@@ -19,6 +19,7 @@ from app.models import Cart, CartItem, Dish, Restaurant
 
 
 async def load_cart(db: AsyncSession, ctx: UserContext) -> Cart:
+    """The user's cart, or a new empty one that isn't saved until add_to_cart puts something in it."""
     cart = (
         await db.execute(
             select(Cart)
@@ -27,11 +28,7 @@ async def load_cart(db: AsyncSession, ctx: UserContext) -> Cart:
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if cart is None:
-        cart = Cart(user_id=ctx.user.id, items=[])
-        db.add(cart)
-        await db.flush()
-    return cart
+    return cart or Cart(user_id=ctx.user.id, items=[])
 
 
 def cart_fingerprint(cart: Cart, ctx: UserContext) -> str:
@@ -141,7 +138,9 @@ async def add_to_cart(
             safe_alternatives=await _safe_alternatives(db, ctx, dish.restaurant_id, dish.id),
         )
 
+    await lock_user(db, ctx)
     cart = await load_cart(db, ctx)
+    db.add(cart)
     if cart.items and cart.restaurant_id != dish.restaurant_id:
         if not replace_cart:
             current = await db.get(Restaurant, cart.restaurant_id)
@@ -174,6 +173,7 @@ async def update_cart_item(
     db: AsyncSession, ctx: UserContext, dish_id: str, quantity: int, *, max_cart_total: int | None = None
 ) -> CartView:
     """Set a line's quantity; 0 removes it. Used for edits like "make it two"."""
+    await lock_user(db, ctx)
     cart = await load_cart(db, ctx)
     item = next((i for i in cart.items if i.dish_id == dish_id.strip().upper()), None)
     if item is None:
@@ -182,8 +182,8 @@ async def update_cart_item(
         cart.items.remove(item)
     else:
         _check_quantity(quantity)
-        subtotal_after = sum(i.quantity * i.dish.price for i in cart.items if i is not item) + quantity * item.dish.price
-        _check_cap(subtotal_after, max_cart_total)
+        if quantity > item.quantity:  # taking something out is always fine, even if the cart is still above the cap
+            _check_cap(sum(i.quantity * i.dish.price for i in cart.items if i is not item) + quantity * item.dish.price, max_cart_total)
         item.quantity = quantity
     if not cart.items:
         cart.restaurant_id = None
@@ -193,6 +193,7 @@ async def update_cart_item(
 
 
 async def clear_cart(db: AsyncSession, ctx: UserContext) -> CartView:
+    await lock_user(db, ctx)
     cart = await load_cart(db, ctx)
     cart.items.clear()
     cart.restaurant_id = None
