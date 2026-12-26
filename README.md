@@ -8,7 +8,7 @@ Order food from any AI assistant over MCP. One Python service has three parts:
 | **Twiggy MCP server** | `/mcp` | Remote Streamable HTTP MCP server with one bearer token per user. 11 typed tools: the 8 required ones plus `get_profile`, `update_cart_item` and `clear_cart` |
 | **Genie web app** | `/` | Streaming chat, visible tool calls, a live cart panel, live order tracking, voice in and out |
 
-**Live demo:** `https://<your-app>.onrender.com`  ← *replace after deploying (see [Deploy](#deploy))*
+**Live demo:** https://twiggy-genie-6er0.onrender.com
 
 Design, data model and trade-offs are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -46,16 +46,16 @@ You can also sign up with your own profile. The login screen has one-click butto
 ## Test token (automated evaluation contract)
 
 ```bash
-curl -X POST https://<your-app>/api/eval/token \
+curl -X POST https://twiggy-genie-6er0.onrender.com/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
-# -> {"token": "tg_...", "user_id": "...", "mcp_url": "https://<your-app>/mcp"}
+# -> {"token": "tg_...", "user_id": "...", "mcp_url": "https://twiggy-genie-6er0.onrender.com/mcp"}
 ```
 
 Each call creates a fresh user with that profile. Use the token as the MCP bearer token:
 
 ```bash
-curl -X POST https://<your-app>/mcp \
+curl -X POST https://twiggy-genie-6er0.onrender.com/mcp \
   -H "Authorization: Bearer tg_..." \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_menu","arguments":{"restaurant_id":"R001"}}}'
@@ -67,10 +67,10 @@ The server is stateless and returns plain JSON responses. Requests with no token
 
 Signed-in users can create a personal MCP token under **Connect an AI assistant**. The app shows ready-to-paste snippets:
 
-* **Claude Code:** `claude mcp add --transport http twiggy https://<your-app>/mcp --header "Authorization: Bearer tg_..."`
-* **Cursor** (`.cursor/mcp.json`): `{"mcpServers": {"twiggy": {"url": "https://<your-app>/mcp", "headers": {"Authorization": "Bearer tg_..."}}}}`
-* **Claude Desktop** (`claude_desktop_config.json`, needs Node for `mcp-remote`): `{"mcpServers": {"twiggy": {"command": "npx", "args": ["-y", "mcp-remote", "https://<your-app>/mcp", "--header", "Authorization:${TWIGGY_AUTH}"], "env": {"TWIGGY_AUTH": "Bearer tg_..."}}}}`
-* **MCP Inspector:** `npx @modelcontextprotocol/inspector`, then choose Streamable HTTP, URL `https://<your-app>/mcp`, and the bearer token.
+* **Claude Code:** `claude mcp add --transport http twiggy https://twiggy-genie-6er0.onrender.com/mcp --header "Authorization: Bearer tg_..."`
+* **Cursor** (`.cursor/mcp.json`): `{"mcpServers": {"twiggy": {"url": "https://twiggy-genie-6er0.onrender.com/mcp", "headers": {"Authorization": "Bearer tg_..."}}}}`
+* **Claude Desktop** (`claude_desktop_config.json`, needs Node for `mcp-remote`): `{"mcpServers": {"twiggy": {"command": "npx", "args": ["-y", "mcp-remote", "https://twiggy-genie-6er0.onrender.com/mcp", "--header", "Authorization:${TWIGGY_AUTH}"], "env": {"TWIGGY_AUTH": "Bearer tg_..."}}}}`
+* **MCP Inspector:** `npx @modelcontextprotocol/inspector`, then choose Streamable HTTP, URL `https://twiggy-genie-6er0.onrender.com/mcp`, and the bearer token.
 
 claude.ai web connectors need an OAuth server, which Twiggy doesn't run (tokens are static bearer tokens). Use Claude Desktop or Claude Code instead.
 
