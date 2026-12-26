@@ -143,15 +143,12 @@ Render runs the app, Neon hosts Postgres, and UptimeRobot opens `/health` every 
 
 ## AI usage log
 
-Built with Claude Code (Claude Opus 5.5, then Opus 5.6 from the evening of 24 Dec). AI wrote the code, the tests and the docs. I set the direction, made the decisions below, had the work checked, and deployed it.
+Built with Claude Code (Claude Opus 5.5, then Opus 5.6 from the evening of 24 Dec).
 
-| Day | What AI did | What I did |
-|---|---|---|
-| 22 Dec | Studied the dataset, proposed the design, and wrote the first full version | Gave it the brief. Chose Python and a free Gemini tier |
-| 23 Dec | Checked the workflow, code and logic, and fixed what it found | Created the repo and asked for that check before the first commit |
-| 24 Dec | Added the match score and rating gap, and ran the eval on the real model | Asked how we know the recommendations are right, and chose those two scores |
-| 26 Dec | Fixed two security issues, rehearsed the deployment, re-ran part of the eval | Brought in a separate review that found the two issues. Deployed the app |
-| 27 Dec | Shortened these docs | Tested voice in Chrome, and used the live server from Claude Code |
+* **Where AI helped:** it wrote the code, the tests and the docs, and ran the evals.
+* **What I decided:** Python, a free Gemini tier, measuring how well each order matches the request, and leaving group orders and a learning recommender for later.
+* **What I did:** set up the repo, Neon, Render and UptimeRobot, and deployed the app.
+* **How it was checked:** 182 tests, an eval on a real model, and a separate review I brought in, which found two security issues. I also tested voice in Chrome and used the live server from Claude Code.
 
 **What broke, and the fix:**
 
