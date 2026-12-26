@@ -269,6 +269,7 @@ def test_search_in_another_city_says_it_cannot_deliver(http, make_user):
 @pytest.mark.parametrize("path", ["/", "/health", "/static/app.js"])
 def test_web_app_is_served(http, path):
     assert http.get(path).status_code == 200
+    assert http.head(path).status_code == 200  # what uptime monitors send
 
 
 def test_unknown_path_is_404(http):

@@ -53,11 +53,13 @@ app.include_router(commerce_routes.router)
 app.include_router(chat_routes.router)
 
 
+@app.head("/health", include_in_schema=False)  # uptime monitors ping with HEAD
 @app.get("/health")
 async def health() -> dict:
     return {"ok": True}
 
 
+@app.head("/", include_in_schema=False)
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
