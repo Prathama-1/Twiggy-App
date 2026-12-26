@@ -95,7 +95,7 @@ All tools have JSON input and output schemas. Errors are structured, for example
 |---|---|---|---|
 | M1 | Auth and profile (address, diet, allergens, default budget), per-user carts and orders | ✅ | `app/accounts.py`, `app/security.py` (scrypt passwords, SHA-256-hashed tokens) |
 | M2 | Search filters, ETA (prep + distance travel), lifecycle simulator, closed restaurants can't take orders | ✅ | `app/commerce/catalog.py`, `geo.py`, `orders.py` |
-| M3 | Typed input/output schemas, per-user auth, works in a real client, place_order needs a valid unexpired confirmation id | ✅ | `app/mcp_server.py`. Tested with the official MCP Python SDK client (`tests/test_mcp.py`) *(and in: ⬜ Claude Code / ⬜ Cursor / ⬜ Inspector; tick after trying)* |
+| M3 | Typed input/output schemas, per-user auth, works in a real client, place_order needs a valid unexpired confirmation id | ✅ | `app/mcp_server.py`. Tested with the official MCP Python SDK client, in `tests/test_mcp.py` and against the live link |
 | M4 | Multi-turn edits, one clarifying question when ambiguous, always preview and wait for "yes" | ✅ | `app/agent/genie.py`, `constraints.py` |
 | M5 | Guardrails in code: allergens, diet, re-ask above ₹2,000, ignore injected restaurant text | ✅ | `app/commerce/guardrails.py`, `cart.py`, `orders.py`, `genie.py` |
 | M6 | Eval script, ≥25 intents (runs all 40): task success, violations, tool calls, latency, cost | ✅ | `evals/run_evals.py` ([results](#eval-results)) |
@@ -248,12 +248,14 @@ data/                the provided dataset
 
 ## AI usage log
 
-> ⬜ *Fill this in and correct it yourself. It should describe how you actually worked.*
+Built with Claude Code: Claude Opus 5.5 on 22-24 Dec, and Claude Opus 5.6 from the evening of 24 Dec. AI wrote the code, the tests and the docs. I set the direction, made the choices below, supplied the keys and accounts, and deployed it.
 
 | Day | What AI did | What I did / decided |
 |---|---|---|
-| Day 1–2 (22 Dec) | Claude Code (Claude Opus 5.5) profiled the dataset (injections, closed restaurants, allergen tags). It proposed the architecture and wrote the commerce services, guardrails, MCP server, REST API, Genie orchestrator, LLM adapters, web UI, test suite and eval harness. It also verified MCP SDK 2.x APIs against the installed source. | Chose Python. Chose free-tier testing (Gemini) with Claude for final runs. *(add your own decisions and reviews)* |
-| … | | |
+| 22 Dec | Profiled the dataset (injected text, closed restaurants, allergen tags) and proposed the architecture. Wrote the commerce services, guardrails, MCP server, REST API, Genie, web UI, tests and eval script. | Gave it the brief. Chose Python, and a free Gemini tier for testing. Ruled out large downloads. |
+| 23 Dec | Reviewed the workflow, diagram, code and logic, and fixed what it found. | Created the public repo and asked for that full check before the first commit. |
+| 24 Dec | Added the match score and rating gap to the eval. Ran all 40 intents on the real model and fixed the problems that showed up. | Asked how we know the recommendations are right, and chose to measure it with those two scores. Set up the Gemini key and asked for the real test. Left a learning recommender for later. |
+| 26 Dec | Fixed the two security issues, rehearsed the deployment on Postgres, reviewed the logic line by line, re-ran part of the eval and tested the live link. | Brought in a separate review that found the two issues (the second confirmation could be skipped, and the message limit avoided) and had them checked and fixed. Asked for two more full checks. Deployed on Neon, Render and UptimeRobot. |
 
 Bugs AI-run tests caught during the build (examples for the walkthrough):
 
@@ -276,3 +278,4 @@ Bugs AI-run tests caught during the build (examples for the walkthrough):
 * A line-by-line review found that "is this correct?" after a preview counted as a yes and placed the order. Questions never do now.
 * The same review sent several tool calls at the same moment, as AI assistants do. On Postgres one of two adds usually failed, a cart could hold two restaurants, and a cancelled order could come back to life. Changes to a user's cart and orders now happen one at a time.
 * It also found messages that code misread: "under ₹1,200" and "no peanuts or dairy" were only partly understood, and "within 120 minutes" became a ₹12 cap.
+* Testing the live link in a real browser showed that a message sent while the page was still loading vanished from the chat. Sending now waits until the chat has loaded.
