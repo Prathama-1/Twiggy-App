@@ -46,7 +46,7 @@ async def get_profile(db: AsyncSession, ctx: UserContext) -> ProfileOut:
         f"Diet: {DIET_LABEL[ctx.diet]}. Dishes outside it are refused by add_to_cart.",
         f"Allergens: {allergens}. Dishes containing them are refused by add_to_cart.",
         f"Default budget: Rs {u.default_budget} (soft limit, shown as a warning).",
-        f"Orders above Rs {threshold:,} need a second explicit confirmation (place_order confirm_high_value=true).",
+        f"Orders above Rs {threshold:,} need two confirmations: the first place_order call returns a second_confirmation_id.",
         "place_order requires the confirmation_id from preview_order (single use, expires in 10 minutes, cart must be unchanged).",
         "Orders are always delivered to the saved address; it cannot be changed from chat or restaurant data.",
     ]

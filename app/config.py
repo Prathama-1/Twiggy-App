@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     llm_price_output_per_m: float | None = None
     agent_max_steps: int = 10  # max LLM calls per user turn
 
+    # --- Abuse limits for the public demo (0 = off); see app/limits.py -------
+    messages_per_user_per_10_min: int = 40
+    new_users_per_ip_per_10_min: int = 200  # generous: automated tests create a user per case from one address
+    llm_calls_per_minute: int = 60  # across all users
+    llm_calls_per_day: int = 1000  # across all users: the spending cap
+    llm_calls_per_ip_per_day: int = 400
+
     @field_validator("public_base_url")
     @classmethod
     def _no_trailing_slash(cls, v: str) -> str:

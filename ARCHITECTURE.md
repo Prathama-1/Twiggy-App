@@ -199,8 +199,9 @@ sequenceDiagram
   G->>M: summary with the id replaced by a placeholder
   M-->>U: Rava Upma, Rs 228, ETA ... Reply yes to place it
   U->>G: yes
-  G->>G: strict yes and a pending preview? (above Rs 2,000: a second yes)
-  G->>T: place_order(confirmation_id, confirm_high_value), no LLM call
+  G->>G: strict yes and a pending preview?
+  G->>T: place_order(confirmation_id), no LLM call
+  Note over G,T: above Rs 2,000 this returns a second id instead, and Genie asks for a second yes
   T->>T: same user, unexpired, unused, newest, cart unchanged, atomic claim
   T-->>G: ORD-... PLACED
   G-->>U: order card + live tracking
@@ -215,9 +216,11 @@ An LLM can be talked out of asking "are you sure?". A restaurant description in 
 3. **single-use**, claimed by one conditional `UPDATE … WHERE used_at IS NULL` so concurrent calls can't both win (`CONFIRMATION_USED`),
 4. **the newest preview**: older outstanding ids are superseded (`CONFIRMATION_SUPERSEDED`),
 5. **for the exact cart that was previewed**: a SHA-256 fingerprint of restaurant, items, quantities, prices and address (`CART_CHANGED`),
-6. **above ₹2,000, sent with `confirm_high_value=true`**. Without it the id is *not* consumed (`HIGH_VALUE_CONFIRMATION_REQUIRED`).
+6. **above ₹2,000, the second id**. The first `place_order` call places nothing. It swaps the preview's id for a new one, bound to the same user and cart (`HIGH_VALUE_CONFIRMATION_REQUIRED` with `second_confirmation_id`), and only a second call with that id places the order.
 
-In Genie there's a second lock: **the model never sees the id or the tool.** `place_order` isn't in the tool list the LLM gets, and a hallucinated call is answered with `NOT_ALLOWED`. The id from `preview_order` is held in session state and replaced by a placeholder before the result goes to the model. The only code path that places an order is `Turn.place_confirmed`. It runs when (a) a preview is pending, (b) the user's whole message is a strict "yes", and (c) above ₹2,000, the user has said yes twice. Anything else ("yes but make it two", "wait") withdraws the pending preview.
+**What this can't prove.** The server sees what an assistant sends, not what the user said. It guarantees that no client can place an order without a preview, or a large one in a single step. It can't prove that a third-party assistant really asked its user in between. In Genie that is guaranteed too, because code checks the user's own message.
+
+In Genie there's a second lock: **the model never sees the id or the tool.** `place_order` isn't in the tool list the LLM gets, and a hallucinated call is answered with `NOT_ALLOWED`. The id from `preview_order` is held in session state and replaced by a placeholder before the result goes to the model. The only code path that places an order is `Turn.place_confirmed`. It runs when (a) a preview is pending, (b) the user's whole message is a strict "yes", and (c) above ₹2,000, this is the user's second yes, sent with the second id. Anything else ("yes but make it two", "wait") withdraws the pending preview.
 
 `is_affirmative` is deliberately strict: at most 8 words, no digits, every word a yes-word or filler, and no "but / change / add / remove / wait / no". "haan kar do" and "Yes, place the order." pass. "ok but make it 2" and "yes add raita" don't.
 
@@ -228,7 +231,7 @@ In Genie there's a second lock: **the model never sees the id or the tool.** `pl
 | Never add a dish with the user's allergen | `cart.add_to_cart` and `orders._validate_cart_orderable` (services), for every caller | `guardrails.dish_violations`. The profile allergens are unioned with the request's `avoid_allergens`; synonyms like "nuts" → peanut + tree_nut and "paneer" → dairy; an egg allergy also blocks `veg_type=egg`. Refusals carry `safe_alternatives` from the same restaurant |
 | Never break the diet | same | `stricter_diet(profile, request)`: a request can tighten (veg → jain) but never loosen. A model passing `diet="nonveg"` for a veg user is still refused |
 | Spending cap from chat ("under 300") | `add_to_cart(max_cart_total)` / `update_cart_item` | Genie injects the session cap into every cart call. The profile budget is a *soft* limit (a warning in the cart and preview) |
-| Ask again above ₹2,000 | `orders.place_order` + `Turn.run` | Server: `confirm_high_value` is required. Genie: it re-asks after the first yes and sends the flag only after the second |
+| Ask again above ₹2,000 | `orders.place_order` + `Turn.run` | Server, for every client: the first call returns a second id instead of placing the order. Genie: it re-asks after the first yes and uses the second id only after the second yes |
 | Confirm before ordering | `orders.place_order` + Genie's code-only placing | See above |
 | Closed restaurants | `catalog.restaurant_open` in add, preview and place | The `is_open` flag is always enforced. `open_hours` (IST, including past midnight) is optional via `ENFORCE_OPEN_HOURS` |
 | Delivery city | add / preview | Restaurants in another city are refused (`DELIVERY_UNAVAILABLE`) |
@@ -290,6 +293,7 @@ Transcripts are stored in each provider's native format (Claude thinking blocks 
 | `is_open` always enforced, `open_hours` optional | The dataset flag is authoritative. Hour-based closing would make automated tests depend on the time of day | Off by default, with a flag to turn it on |
 | Budget soft, ₹2,000 hard | The profile budget is a preference. Overriding it is allowed, with a warning. The ₹2,000 rule is a safety rule | The user can exceed their default budget after seeing the warning |
 | Explicit chat caps are hard | "under 300" is a constraint, not a preference | A later "ok, up to 500" replaces it, and it ends once that order is placed |
+| Abuse limits kept in memory (`app/limits.py`) | The eval-token endpoint must stay open, so per-user limits alone can be avoided by creating users. Limits across users cap the AI spend without a Redis | Reset on restart, and count per process (there is one). Per-address limits are best effort |
 | Static bearer tokens, not OAuth | The contract asks for one bearer token per user. Tokens are hashed, can expire, and can be revoked | claude.ai web connectors (OAuth-only) can't connect, but Claude Desktop and Code can |
 | Stateless MCP, JSON responses | Survives restarts and spin-downs, and works with curl | No server push over MCP. Live tracking uses the web app's SSE instead |
 | DNS-rebinding protection off on `/mcp` | It's a public server behind a host-routed proxy, so all access is by bearer token | Must stay token-only, with no ambient credentials (CORS never allows credentials) |

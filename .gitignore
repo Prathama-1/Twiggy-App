@@ -26,3 +26,6 @@ Thumbs.db
 # local notes for AI agents
 CLAUDE.md
 ERRORS.md
+
+# eval output that is recreated on every run (standin.md is kept)
+evals/results/standin.json

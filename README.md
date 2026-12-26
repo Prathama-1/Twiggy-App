@@ -84,7 +84,7 @@ claude.ai web connectors need an OAuth server, which Twiggy doesn't run (tokens 
 | `add_to_cart` | Refuses dishes that break the diet or contain an allergen, closed restaurants, other cities, and adds that would exceed `max_cart_total`. Errors include `safe_alternatives` |
 | `update_cart_item`, `view_cart`, `clear_cart` | Multi-turn edits ("make it two", "remove the paneer") |
 | `preview_order` | Returns the summary and a `confirmation_id` (10 min, single use, bound to user and cart) |
-| `place_order` | Fails without a valid, unexpired, unused `confirmation_id` that matches the current cart. Above ₹2,000 it also needs `confirm_high_value=true` |
+| `place_order` | Fails without a valid, unexpired, unused `confirmation_id` that matches the current cart. Above ₹2,000 the first call never places the order: it returns a `second_confirmation_id`, and only a second call with that id does |
 | `track_order`, `cancel_order` | Lifecycle PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED. Cancelling is possible until the order is out for delivery |
 
 All tools have JSON input and output schemas. Errors are structured, for example `{"error": {"code": "ALLERGEN_VIOLATION", "message": ..., "details": {"safe_alternatives": [...]}}}`.
@@ -145,6 +145,8 @@ The two failures:
 
 How far to trust this: it's a single run, the 40 intents are 13 different requests repeated across cities, and prompt fixes were made after trying a few of them. Where a city can't deliver the dish (chicken biryani in Delhi), a disclosed substitute can still get a full match score.
 
+After this run, the second confirmation above ₹2,000 moved into the server. #5 (a ₹2,860 order) and #8 were run again with the same model and passed; the other 38 were not.
+
 Full table: [evals/results/latest.md](evals/results/latest.md).
 
 ### Guardrail stress test: constraint-blind stand-in model (no LLM, reproducible)
@@ -158,14 +160,14 @@ Full table: [evals/results/latest.md](evals/results/latest.md).
 | Match score | 0.79 average over 19 scored orders. 13 full matches, 6 below 0.8. For example, it ordered a mild Masala Dosa for "something spicy" (#1), and Lemon Rice for "egg fried rice" when a safe Schezwan Fried Rice existed (#12) |
 | Rating gap | 0.11 stars on average over 32 orders. 18 were the best-rated fit |
 | Avg tool calls / intent | 5.4 |
-| Avg turn latency | 164 ms (no LLM) |
+| Avg turn latency | 174 ms (no LLM) |
 
 Full table: [evals/results/standin.md](evals/results/standin.md).
 
 ## Tests
 
 ```bash
-pytest -q        # 125 tests, ~30 s, no API key needed
+pytest -q        # 130 tests, ~30 s, no API key needed
 ```
 
 GitHub Actions ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs the tests and the stand-in stress eval on every push. The build fails if any constraint is violated.
@@ -174,6 +176,7 @@ GitHub Actions ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs
 * `tests/test_agent.py` covers Genie with a scripted, badly behaved fake LLM. The model is never offered `place_order`, and calls to it are blocked. Only a code-checked "yes" places an order, and above ₹2,000 it takes two. A "yes but…" withdraws the preview. Constraints from chat are injected into every call across turns, and a request's cap ends with its order while allergies stay. The confirmation id never reaches the model, and injected text never reaches it either. A turn that crashes midway leaves a valid transcript, and tool calls with invalid JSON arguments aren't run.
 * `tests/test_guardrails.py` and `tests/test_constraints.py` are pure unit tests: diet rules, allergen synonyms, the sanitiser on all 120 descriptions, opening hours, ETA, constraint extraction, the strict "yes", and the ask-vs-act decision on all 40 intents.
 * `tests/test_relevance.py` covers the eval's relevance scorer: request parsing, partial matches (a veg biryani is closer to "chicken biryani" than a chicken roll is), scoring against what the city can safely deliver, and the rating gap.
+* `tests/test_limits.py` covers the limits on new accounts per address and on Genie's LLM calls: a new user or a single address can't get around them.
 
 ## Deploy
 
@@ -188,7 +191,7 @@ Free stack: **Render** (web service) + **Neon** (Postgres) + **UptimeRobot** (ke
 4. **UptimeRobot**: add an HTTP monitor on `https://<your-app>.onrender.com/health` every 5 minutes. Otherwise Render's free tier sleeps after 15 idle minutes and the first request takes about a minute.
 5. Smoke test: run the `curl` for `/api/eval/token` above, then `python -m evals.run_evals --base-url https://<your-app> --ids 1,4,5,6`.
 
-The public demo spends your LLM credits. Genie limits each user to 40 messages per 10 minutes. Also set a monthly spend limit in your provider's console.
+The public demo spends your LLM credits, and anyone can create users (sign-up, or the eval-token endpoint the contract requires). So besides 40 messages per user per 10 minutes, there are limits across users ([app/limits.py](app/limits.py)): new accounts per address, and Genie's LLM calls per minute, per day and per address. In the eval run, 211 calls cost $0.34 at paid prices, so the default of 1,000 calls a day is about $1.60 a day at most. Counters are in memory, so a restart resets them: also set a spend limit in your provider's console. The MCP server doesn't use the LLM and keeps working when the AI budget is used up.
 
 ## Configuration
 
@@ -203,6 +206,8 @@ All settings are environment variables, documented in [.env.example](.env.exampl
 | `HIGH_VALUE_THRESHOLD` | `2000` | ₹ above which an order needs a second confirmation |
 | `CONFIRMATION_TTL_SECONDS` | `600` | How long a preview's confirmation id stays valid |
 | `SIM_SECONDS_PER_MINUTE` | `6` | Simulator speed: a 40-minute delivery takes 4 real minutes |
+| `LLM_CALLS_PER_DAY` / `LLM_CALLS_PER_IP_PER_DAY` / `LLM_CALLS_PER_MINUTE` | `1000` / `400` / `60` | Genie's AI budget: total, per address, and per minute (0 = no limit) |
+| `NEW_USERS_PER_IP_PER_10_MIN` / `MESSAGES_PER_USER_PER_10_MIN` | `200` / `40` | Limits on sign-ups plus eval tokens, and on chat messages |
 | `ENFORCE_OPEN_HOURS` | `false` | Also close restaurants outside `open_hours` (IST). `is_open: false` is always enforced |
 
 ## Security notes
@@ -219,6 +224,7 @@ All settings are environment variables, documented in [.env.example](.env.exampl
 app/
   main.py            FastAPI app: /api routers, /mcp (mounted), web UI, lifespan (schema + seed)
   config.py          settings (env / .env)
+  limits.py          abuse limits: new users and LLM calls
   db.py, models.py   SQLAlchemy async (SQLite / Postgres), 12 tables
   security.py        password hashing, bearer tokens
   accounts.py        signup / profile / eval users
@@ -257,3 +263,5 @@ Bugs AI-run tests caught during the build (examples for the walkthrough):
 * The first run with a real model (Gemini) showed that after a refused edit ("make it two" over the ₹300 cap) Genie still said "Reply yes", but the edit had withdrawn the preview, so "yes" did nothing. Code now makes sure a fresh preview is pending whenever Genie asks for a yes.
 * The same run showed Genie offering "fish curry or chicken curry" to a user with a shellfish allergy without searching. Every curry in the dataset contains shellfish. The prompt and the empty-search hint now tell it to search first and only name dishes it found.
 * A provider rate limit (429) reached Genie wrapped in an `ExceptionGroup`, so it wasn't recognised: users saw "something went wrong", and the eval never waited and retried. The root error is now unwrapped.
+* A security review of the finished code found that `place_order` accepted a `confirm_high_value=true` flag on the very first call, so an outside MCP client could skip the second confirmation above ₹2,000. The server now issues a second id instead of trusting a flag.
+* The same review found that the per-user message limit could be avoided by creating new users. There are now limits across users.

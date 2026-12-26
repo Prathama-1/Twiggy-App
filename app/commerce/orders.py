@@ -6,7 +6,8 @@ place_order therefore refuses unless it is given a server-issued confirmation id
   * was issued by preview_order to this same user,
   * is unexpired (10 min), unused (single-use) and not superseded by a newer preview,
   * still matches the cart exactly (fingerprint of items, quantities, prices, address),
-  * and, above Rs 2,000, comes with an explicit second confirmation flag.
+  * and, above Rs 2,000, is the *second* id: the first call only swaps the preview's id for a new one,
+    so no client can place a large order in a single step.
 The claim is a single conditional UPDATE, so two concurrent calls cannot both succeed.
 """
 
@@ -31,6 +32,7 @@ from app.models import Order, OrderConfirmation, OrderEvent, OrderItem, Restaura
 
 CANCELLABLE = ("PLACED", "ACCEPTED", "PREPARING")
 TERMINAL = ("DELIVERED", "CANCELLED")
+SECOND_STEP = "cnf2_"  # prefix of the ids place_order issues after the first confirmation of a large order
 
 
 async def _validate_cart_orderable(db: AsyncSession, ctx: UserContext):
@@ -77,8 +79,9 @@ async def preview_order(db: AsyncSession, ctx: UserContext) -> PreviewResult:
     if conf.high_value:
         instructions = (
             f"Show this summary to the user. The total Rs {view.total:,} is above Rs {settings.high_value_threshold:,}: "
-            "ask the user to confirm this amount explicitly, and if they confirm, ask once more. Only after a second "
-            "explicit confirmation call place_order with this confirmation_id and confirm_high_value=true."
+            "it takes two confirmations. When the user says yes, call place_order with this confirmation_id. It will not "
+            "place the order: it returns a second_confirmation_id. Ask the user to confirm the amount again, and only "
+            "after that second yes call place_order with the second_confirmation_id."
         )
     else:
         instructions = ("Show this summary (items, total, ETA, address) to the user and ask them to confirm. "
@@ -91,13 +94,38 @@ async def preview_order(db: AsyncSession, ctx: UserContext) -> PreviewResult:
     )
 
 
+async def _start_second_step(db: AsyncSession, conf: OrderConfirmation, now: datetime) -> ConfirmationError:
+    """First confirmation of a large order: retire the preview's id and issue a second one for the same user and
+    cart. Committed here, because the caller raises the returned error and that rolls the transaction back."""
+    settings = get_settings()
+    claimed = await db.execute(
+        update(OrderConfirmation)
+        .where(OrderConfirmation.id == conf.id, OrderConfirmation.used_at.is_(None), OrderConfirmation.superseded_at.is_(None))
+        .values(superseded_at=now)
+    )
+    if claimed.rowcount != 1:
+        return ConfirmationError("CONFIRMATION_SUPERSEDED", "This confirmation_id was already exchanged for a second one. Use that one.")
+    second = OrderConfirmation(
+        id=SECOND_STEP + secrets.token_urlsafe(18), user_id=conf.user_id, cart_fingerprint=conf.cart_fingerprint,
+        total=conf.total, high_value=True, created_at=now,
+        expires_at=now + timedelta(seconds=settings.confirmation_ttl_seconds),
+    )
+    db.add(second)
+    await db.commit()
+    return ConfirmationError(
+        "HIGH_VALUE_CONFIRMATION_REQUIRED",
+        f"Not placed yet: Rs {conf.total:,} is above Rs {settings.high_value_threshold:,}, so the user must confirm the amount "
+        "a second time. Ask them now. Only after they say yes again, call place_order with the second_confirmation_id.",
+        total=conf.total, second_confirmation_id=second.id,
+    )
+
+
 def _new_order_id() -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "ORD-" + "".join(secrets.choice(alphabet) for _ in range(8))
 
 
-async def place_order(db: AsyncSession, ctx: UserContext, confirmation_id: str | None,
-                      confirm_high_value: bool = False) -> OrderOut:
+async def place_order(db: AsyncSession, ctx: UserContext, confirmation_id: str | None) -> OrderOut:
     if not confirmation_id:
         raise ConfirmationError("CONFIRMATION_REQUIRED", "place_order needs the confirmation_id returned by preview_order, "
                                 "after the user has explicitly confirmed the preview.")
@@ -108,19 +136,15 @@ async def place_order(db: AsyncSession, ctx: UserContext, confirmation_id: str |
     if conf.used_at is not None:
         raise ConfirmationError("CONFIRMATION_USED", "This confirmation_id was already used. Call preview_order again.")
     if conf.superseded_at is not None:
-        raise ConfirmationError("CONFIRMATION_SUPERSEDED", "A newer preview replaced this confirmation_id. Use the latest one.")
+        raise ConfirmationError("CONFIRMATION_SUPERSEDED", "A newer confirmation_id replaced this one. Use the latest one.")
     if conf.expires_at <= now:
         raise ConfirmationError("CONFIRMATION_EXPIRED", "This confirmation_id has expired. Call preview_order and re-confirm with the user.")
 
     cart, restaurant = await _validate_cart_orderable(db, ctx)
     if cart_fingerprint(cart, ctx) != conf.cart_fingerprint:
         raise ConfirmationError("CART_CHANGED", "The cart changed after the preview. Call preview_order again and get the user's confirmation for the new cart.")
-    if conf.high_value and not confirm_high_value:
-        raise ConfirmationError(
-            "HIGH_VALUE_CONFIRMATION_REQUIRED",
-            f"Total Rs {conf.total:,} is above Rs {get_settings().high_value_threshold:,}. Ask the user to confirm the amount "
-            "again; only then retry with confirm_high_value=true.", total=conf.total,
-        )
+    if conf.high_value and not conf.id.startswith(SECOND_STEP):
+        raise await _start_second_step(db, conf, now)
 
     # Atomic single-use claim: only one caller can flip used_at from NULL.
     claimed = await db.execute(

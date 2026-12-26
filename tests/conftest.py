@@ -28,6 +28,7 @@ os.environ.update({
     "LLM_PROVIDER": "none",
     "ANTHROPIC_API_KEY": "",
     "LLM_API_KEY": "",
+    "LLM_CALLS_PER_MINUTE": "0",  # the suite makes more fake LLM calls a minute than the demo allows
 })
 
 import httpx  # noqa: E402

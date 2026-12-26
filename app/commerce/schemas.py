@@ -115,7 +115,7 @@ class PreviewResult(BaseModel):
     expires_in_seconds: int
     cart: CartView
     requires_high_value_confirmation: bool = Field(
-        description="If true, the user must confirm the amount a second time and place_order needs confirm_high_value=true"
+        description="If true, the user must confirm twice: the first place_order call returns a second_confirmation_id instead of placing the order"
     )
     high_value_threshold: int
     instructions: str

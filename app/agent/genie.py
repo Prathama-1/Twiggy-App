@@ -30,6 +30,7 @@ from app.agent.prompts import SYSTEM_PROMPT
 from app.commerce.guardrails import DIET_LABEL, stricter_diet
 from app.config import get_settings
 from app.db import session_scope
+from app.limits import LLMLimitReached, take_llm_call
 from app.models import ChatSession, Dish, Restaurant
 
 log = logging.getLogger("twiggy.genie")
@@ -183,7 +184,8 @@ async def food_lexicon() -> set[str]:
 
 
 class Turn:
-    def __init__(self, adapter: LLMAdapter | None, mcp: McpToolbox, transcript: list, state: dict, emit: Emit) -> None:
+    def __init__(self, adapter: LLMAdapter | None, mcp: McpToolbox, transcript: list, state: dict, emit: Emit, client: str) -> None:
+        self.client = client  # the caller's address, for the LLM limits
         self.adapter, self.mcp, self.transcript, self.state, self.emit = adapter, mcp, transcript, state, emit
         self.stats = TurnStats()
         self.reply: list[str] = []
@@ -215,8 +217,7 @@ class Turn:
             self.state["pending"] = None  # the cart changed: any earlier preview no longer applies
             await self.emit("cart", data)
         elif name == "preview_order":
-            self.state["pending"] = {"confirmation_id": data["confirmation_id"], "total": data["cart"]["total"],
-                                     "high_value": bool(data["requires_high_value_confirmation"]), "yes_count": 0}
+            self.state["pending"] = {"confirmation_id": data["confirmation_id"], "total": data["cart"]["total"]}
             self.preview = {k: v for k, v in data.items() if k != "confirmation_id"}
             await self.emit("preview", self.preview)
             await self.emit("cart", data["cart"])
@@ -234,9 +235,17 @@ class Turn:
     async def place_confirmed(self, user_text: str) -> None:
         """The ONLY code path that calls place_order: a pending preview + the user's explicit yes."""
         pending = self.state["pending"]
-        data, is_error = await self.tool("place_order", {"confirmation_id": pending["confirmation_id"],
-                                                         "confirm_high_value": pending["high_value"]},
+        data, is_error = await self.tool("place_order", {"confirmation_id": pending["confirmation_id"]},
                                          by="genie-code", call_id="code-place")
+        second_id = data.get("error", {}).get("details", {}).get("second_confirmation_id") if is_error else None
+        if second_id:  # above the threshold: the server placed nothing and wants a second yes
+            self.state["pending"] = {**pending, "confirmation_id": second_id}
+            text = (f"Just to double-check: this order is Rs {pending['total']:,}, above the Rs "
+                    f"{get_settings().high_value_threshold:,} safety limit. Reply **yes** once more to place it, "
+                    "or tell me what to change.")
+            await self.say(text)
+            self.remember(user_text, text)
+            return
         self.state["pending"] = None
         if not is_error:
             self.state["last_order_id"] = data["order_id"]
@@ -267,18 +276,10 @@ class Turn:
         settings = get_settings()
         self.state["constraints"] = merge(self.state.get("constraints", {}), extract_constraints(message))
 
-        # 1-2. A pending preview + an explicit yes: code places the order.
+        # 1-2. A pending preview + an explicit yes: code places the order (above Rs 2,000 the server asks for a second yes).
         pending = self.state.get("pending")
         if pending:
             if is_affirmative(message):
-                pending["yes_count"] += 1
-                if pending["high_value"] and pending["yes_count"] < 2:
-                    text = (f"Just to double-check: this order is Rs {pending['total']:,}, above the Rs "
-                            f"{settings.high_value_threshold:,} safety limit. Reply **yes** once more to place it, "
-                            "or tell me what to change.")
-                    await self.say(text)
-                    self.remember(message, text)
-                    return
                 await self.place_confirmed(message)
                 return
             self.state["pending"] = None  # anything but a clear yes withdraws the confirmation
@@ -316,6 +317,7 @@ class Turn:
             await self.say(delta)
 
         for _ in range(settings.agent_max_steps):
+            take_llm_call(self.client)
             step = await self.adapter.step(SYSTEM_PROMPT, self.transcript, tools, on_text)
             self.stats.llm_calls += 1
             self.stats.input_tokens += step.input_tokens
@@ -387,7 +389,8 @@ def root_cause(exc: BaseException) -> BaseException:
     return exc
 
 
-async def run_turn(*, user_id: str, token: str, session_id: str | None, message: str, emit: Emit, mcp_url: str) -> None:
+async def run_turn(*, user_id: str, token: str, session_id: str | None, message: str, emit: Emit, mcp_url: str,
+                   client: str) -> None:
     settings = get_settings()
     adapter = make_adapter(settings)
     provider_key = (f"{adapter.provider}:{adapter.model}" if adapter else "none")[:120]
@@ -408,22 +411,29 @@ async def run_turn(*, user_id: str, token: str, session_id: str | None, message:
     turn_start = len(transcript)
     try:
         async with McpToolbox(mcp_url, token) as mcp:
-            turn = Turn(adapter, mcp, transcript, state, emit)
+            turn = Turn(adapter, mcp, transcript, state, emit, client)
             await turn.run(message)
     except Exception as exc:  # keep the chat usable; details stay in the server log
-        log.exception("Genie turn failed")
+        cause = root_cause(exc)
+        if isinstance(cause, LLMLimitReached):
+            log.warning("Genie turn stopped: %s", cause)
+        else:
+            log.exception("Genie turn failed")
         # Drop this turn's partial transcript (e.g. a tool call without its result), which the LLM APIs
         # would reject on every later message. The cart/order state lives in the DB and is re-read anyway.
         del transcript[turn_start:]
-        name = type(root_cause(exc)).__name__
-        rate_limited = "RateLimit" in name
-        text = ("I'm getting too many requests right now. Please try again in about a minute." if rate_limited
+        name = type(cause).__name__
+        daily = isinstance(cause, LLMLimitReached) and cause.daily
+        rate_limited = "RateLimit" in name or (isinstance(cause, LLMLimitReached) and not daily)
+        text = ("Genie has used up its AI budget for today. You can still order from your own AI assistant: see "
+                "\"Connect an AI assistant\" at the top." if daily
+                else "I'm getting too many requests right now. Please try again in about a minute." if rate_limited
                 else "Sorry, something went wrong on my side. Please try again.")
         if turn:
             await turn.say(text)
         else:
             await emit("text", {"delta": text})
-        await emit("error", {"message": "rate_limited" if rate_limited else name})
+        await emit("error", {"message": "daily_limit" if daily else "rate_limited" if rate_limited else name})
 
     reply = "".join(turn.reply) if turn else ""
     display.append({"role": "user", "text": message})

@@ -72,7 +72,6 @@ async def empty_cart(ctx: UserContext = Depends(current_ctx), db: AsyncSession =
 
 class PlaceIn(BaseModel):
     confirmation_id: str
-    confirm_high_value: bool = False
 
 
 @router.post("/orders/preview", response_model=PreviewResult)
@@ -82,7 +81,7 @@ async def preview(ctx: UserContext = Depends(current_ctx), db: AsyncSession = De
 
 @router.post("/orders", response_model=OrderOut)
 async def place(data: PlaceIn, ctx: UserContext = Depends(current_ctx), db: AsyncSession = Depends(get_db, scope="function")):
-    return await orders.place_order(db, ctx, data.confirmation_id, data.confirm_high_value)
+    return await orders.place_order(db, ctx, data.confirmation_id)
 
 
 @router.get("/orders", response_model=OrderList)

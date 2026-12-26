@@ -15,6 +15,7 @@ from app.commerce.profile import get_profile
 from app.commerce.schemas import ProfileOut
 from app.config import get_settings
 from app.db import get_db
+from app.limits import check_new_user
 from app.models import User
 from app.security import issue_token, revoke_token, user_for_token, verify_password
 
@@ -43,6 +44,7 @@ async def meta() -> dict:
 
 @router.post("/auth/signup", response_model=ProfileOut)
 async def signup(data: SignupIn, request: Request, response: Response, db: AsyncSession = Depends(get_db, scope="function")):
+    check_new_user(request)
     user = await create_user(db, data)
     _set_session_cookie(request, response, await issue_token(db, user, "web", days=get_settings().web_session_days))
     return await get_profile(db, await build_context(db, user))
@@ -93,11 +95,12 @@ class EvalProfileIn(ProfileFields):
 
 
 @router.post("/eval/token")
-async def eval_token(data: EvalProfileIn, db: AsyncSession = Depends(get_db, scope="function")) -> dict:
+async def eval_token(data: EvalProfileIn, request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> dict:
     """Required contract: create a fresh user with this profile and return a bearer token for /mcp."""
     settings = get_settings()
     if not settings.eval_token_enabled:
         raise HTTPException(status_code=404, detail="Not found")
+    check_new_user(request)
     user = await create_eval_user(db, data)
     token = await issue_token(db, user, "eval", days=settings.eval_token_days, label="eval")
     return {"token": token, "user_id": user.id, "mcp_url": f"{settings.public_base_url}/mcp"}

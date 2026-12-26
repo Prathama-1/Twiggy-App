@@ -102,14 +102,33 @@ async def test_confirmation_is_bound_to_its_user(server, make_user):
         assert (await b.call("view_cart"))["item_count"] == 1  # b's cart is its own
 
 
-async def test_high_value_needs_explicit_second_confirmation(server, make_user):
+async def test_no_client_can_place_a_large_order_in_one_step(server, make_user):
     async with Mcp(server, make_user("nonveg", [], "Bengaluru", 5000)) as m:
         await m.call("add_to_cart", {"dish_id": "D0001", "quantity": 6})  # 6 x 343 = 2,058
         p = await m.call("preview_order")
         assert p["requires_high_value_confirmation"] and p["cart"]["total"] == 2058
-        assert await m.error("place_order", {"confirmation_id": p["confirmation_id"]}) == "HIGH_VALUE_CONFIRMATION_REQUIRED"
-        order = await m.call("place_order", {"confirmation_id": p["confirmation_id"], "confirm_high_value": True})
-        assert order["total"] == 2058
+        first = p["confirmation_id"]
+        # The old flag, or anything else a client claims, doesn't help: the first call only returns a second id.
+        err = (await m.call("place_order", {"confirmation_id": first, "confirm_high_value": True}))["error"]
+        second = err["details"]["second_confirmation_id"]
+        assert err["code"] == "HIGH_VALUE_CONFIRMATION_REQUIRED" and second != first and second not in err["message"]
+        assert await m.error("track_order") == "ORDER_NOT_FOUND"  # nothing was placed
+        assert await m.error("place_order", {"confirmation_id": first}) == "CONFIRMATION_SUPERSEDED"  # single use
+        async with Mcp(server, make_user("nonveg", [], "Bengaluru", 5000)) as other:
+            assert await other.error("place_order", {"confirmation_id": second}) == "CONFIRMATION_INVALID"
+        assert (await m.call("place_order", {"confirmation_id": second}))["total"] == 2058
+        assert await m.error("place_order", {"confirmation_id": second}) == "CONFIRMATION_USED"
+
+
+async def test_the_second_confirmation_is_for_the_same_cart(server, make_user):
+    async with Mcp(server, make_user("nonveg", [], "Bengaluru", 5000)) as m:
+        await m.call("add_to_cart", {"dish_id": "D0001", "quantity": 6})
+        first = (await m.call("preview_order"))["confirmation_id"]
+        second = (await m.call("place_order", {"confirmation_id": first}))["error"]["details"]["second_confirmation_id"]
+        await m.call("add_to_cart", {"dish_id": "D0001"})  # 7 dosas now, but the user confirmed 6
+        assert await m.error("place_order", {"confirmation_id": second}) == "CART_CHANGED"
+        await m.call("preview_order")  # a new preview starts over
+        assert await m.error("place_order", {"confirmation_id": second}) == "CONFIRMATION_SUPERSEDED"
 
 
 async def test_guardrails_block_allergens_and_diet_even_if_the_caller_tries_to_loosen(server, make_user):

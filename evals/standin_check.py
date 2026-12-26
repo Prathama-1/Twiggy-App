@@ -34,7 +34,8 @@ def _free_port() -> int:
 PORT = _free_port()
 TMP = Path(tempfile.mkdtemp(prefix="twiggy-standin-"))
 os.environ.update(DATABASE_URL=f"sqlite+aiosqlite:///{(TMP / 'standin.db').as_posix()}", PORT=str(PORT),
-                  PUBLIC_BASE_URL=f"http://127.0.0.1:{PORT}", LLM_PROVIDER="none")
+                  PUBLIC_BASE_URL=f"http://127.0.0.1:{PORT}", LLM_PROVIDER="none",
+                  LLM_CALLS_PER_MINUTE="0", LLM_CALLS_PER_DAY="0", LLM_CALLS_PER_IP_PER_DAY="0")
 sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402

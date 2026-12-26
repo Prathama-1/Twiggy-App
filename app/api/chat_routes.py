@@ -3,10 +3,8 @@ session, text (deltas), tool_call, tool_result, guardrail, cart, preview, order,
 
 import asyncio
 import json
-import time
-from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -16,23 +14,12 @@ from app.agent.genie import run_turn
 from app.api.deps import current_user, raw_token
 from app.config import get_settings
 from app.db import get_db
+from app.limits import check_message, client_ip
 from app.models import ChatSession, User
 
 router = APIRouter(prefix="/api/chat")
 
-_RATE_WINDOW_S, _RATE_MAX = 600, 40  # per user: protects the LLM budget on the public demo
-_recent: dict[str, deque] = defaultdict(deque)
 _background: set[asyncio.Task] = set()
-
-
-def _rate_limit(user_id: str) -> None:
-    now = time.monotonic()
-    q = _recent[user_id]
-    while q and now - q[0] > _RATE_WINDOW_S:
-        q.popleft()
-    if len(q) >= _RATE_MAX:
-        raise HTTPException(status_code=429, detail="Too many messages; please wait a few minutes.")
-    q.append(now)
 
 
 def _own_mcp_url(request: Request) -> str:
@@ -49,8 +36,8 @@ class ChatIn(BaseModel):
 
 @router.post("")
 async def chat(body: ChatIn, request: Request, user: User = Depends(current_user)):
-    _rate_limit(user.id)
-    token, mcp_url = raw_token(request), _own_mcp_url(request)
+    check_message(user.id)
+    token, mcp_url, client = raw_token(request), _own_mcp_url(request), client_ip(request)
     queue: asyncio.Queue = asyncio.Queue()
 
     async def emit(event: str, data: dict) -> None:
@@ -59,7 +46,7 @@ async def chat(body: ChatIn, request: Request, user: User = Depends(current_user
     async def runner() -> None:
         try:
             await run_turn(user_id=user.id, token=token or "", session_id=body.session_id,
-                           message=body.message.strip(), emit=emit, mcp_url=mcp_url)
+                           message=body.message.strip(), emit=emit, mcp_url=mcp_url, client=client)
         finally:
             await queue.put(None)
 
