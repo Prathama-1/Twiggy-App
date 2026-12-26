@@ -106,10 +106,13 @@ async function authSubmit(e, path) {
 async function enterApp() {
   $("#auth").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  state.me = await api("/api/me");
-  renderProfileChip();
+  state.busy = $("#send-btn").disabled = true;  // a message sent before the history is drawn would be wiped off the screen
+  try {
+    state.me = await api("/api/me");
+    renderProfileChip();
+    await loadHistory();  // before refreshOrders(), which brings the order cards in the history up to date
+  } finally { state.busy = $("#send-btn").disabled = false; }
   renderSuggestions();
-  await loadHistory();  // first: refreshOrders() then brings the order cards in the history up to date
   await Promise.all([refreshCart(), refreshOrders()]);
 }
 
