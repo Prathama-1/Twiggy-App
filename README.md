@@ -146,9 +146,8 @@ Render runs the app, Neon hosts Postgres, and UptimeRobot opens `/health` every 
 Built with Claude Code (Claude Opus 5.5, then Opus 5.6 from the evening of 24 Dec).
 
 * **Where AI helped:** it wrote the code, the tests and the docs, and ran the evals.
-* **What I decided:** Python, a free Gemini tier, measuring how well each order matches the request, and leaving group orders and a learning recommender for later.
-* **What I did:** set up the repo, Neon, Render and UptimeRobot, and deployed the app.
-* **How it was checked:** 182 tests, an eval on a real model, and a separate review I brought in, which found two security issues. I also tested voice in Chrome and used the live server from Claude Code.
+* **What I did:** made the decisions, checked the work at every step, set up GitHub, Neon, Render and UptimeRobot, and deployed the app.
+* **How it was checked:** 182 tests, an eval on a real model, a separate review that found two security issues, a voice test in Chrome, and using the live server from Claude Code.
 
 **What broke, and the fix:**
 
